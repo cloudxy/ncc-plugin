@@ -46,6 +46,39 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _candidate_fingerprint(base_commit, files):
+    payload = {'base_commit': base_commit, 'files': files}
+    return digest(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode())
+
+
+def _parse_prior_candidate(pfp, entry, default_base):
+    """Validate and unpack a prior_candidates entry; verifies full file list + base_commit hash to pfp."""
+    if not isinstance(pfp, str) or re.fullmatch(r'[0-9a-f]{64}', pfp) is None:
+        return None
+    if isinstance(entry, dict):
+        pbase = entry.get('base_commit')
+        pfiles = entry.get('files')
+    elif isinstance(entry, list):
+        pbase = default_base
+        pfiles = entry
+    else:
+        return None
+    if not isinstance(pbase, str) or re.fullmatch(r'[0-9a-f]{40}', pbase) is None:
+        return None
+    if not isinstance(pfiles, list):
+        return None
+    paths = []
+    for item in pfiles:
+        if not isinstance(item, dict) or not isinstance(item.get('path'), str) or not item['path']:
+            return None
+        paths.append(item['path'])
+    if paths != sorted(set(paths)):
+        return None
+    if _candidate_fingerprint(pbase, pfiles) != pfp:
+        return None
+    return pbase, pfiles
+
+
 def safe_path(root, name, *, ignored=False):
     require(isinstance(name, str) and bool(name), '路径必须为非空字符串')
     p = PurePosixPath(name)
@@ -114,6 +147,13 @@ def validate(root, task_rel, d):
     for key in ('scope', 'evidence_paths', 'required', 'evidence'):
         require(isinstance(d.get(key), list), f'缺数组：{key}')
     require(isinstance(d.get('candidate'), dict), '缺 candidate 对象')
+    if 'prior_candidates' in d:
+        require(isinstance(d['prior_candidates'], dict), 'prior_candidates 须为对象')
+        for pfp, entry in d['prior_candidates'].items():
+            require(
+                _parse_prior_candidate(pfp, entry, d['base_commit']) is not None,
+                f'prior_candidates 清单或基线与指纹不匹配：{str(pfp)[:8]}',
+            )
     require(isinstance(d.get('foreign_changes'), dict), '缺 foreign_changes 对象')
     require(isinstance(d.get('delivery'), dict), '缺 delivery 对象')
     for k in ('local', 'commit', 'remote', 'clone', 'runtime'):
@@ -197,7 +237,7 @@ def snapshot(root, task_rel, d):
     require(not (set(entries) & (set(d['evidence_paths']) | set(d['foreign_changes']) | {task_rel})), '软链源与排除项重叠')
     files = [entries[n] for n in sorted(entries)]
     payload = {'base_commit': base, 'files': files}
-    fingerprint = digest(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode())
+    fingerprint = _candidate_fingerprint(base, files)
     return {**payload, 'fingerprint': fingerprint}
 
 
@@ -232,10 +272,34 @@ def staged_errors(root, candidate):
     return errors
 
 
+def _evidence_freshness(d, e):
+    fp = d['candidate']['fingerprint']
+    ecand = e.get('candidate')
+    if ecand == fp:
+        return 'current'
+    scope_paths = e.get('scope_paths')
+    prior_entry = (d.get('prior_candidates') or {}).get(ecand)
+    parsed = _parse_prior_candidate(ecand, prior_entry, d.get('base_commit')) if prior_entry is not None else None
+    if (
+        isinstance(scope_paths, list)
+        and scope_paths
+        and e.get('kind') != 'review'
+        and parsed is not None
+    ):
+        pbase, pfiles = parsed
+        if pbase != d['candidate'].get('base_commit'):
+            return 'historical'
+        curr_files = {f['path']: f for f in d['candidate'].get('files', []) if isinstance(f, dict) and 'path' in f}
+        prior_files = {f['path']: f for f in pfiles if isinstance(f, dict) and 'path' in f}
+        if all(p in prior_files and p in curr_files and prior_files[p] == curr_files[p] for p in scope_paths):
+            return 'scoped'
+    return 'historical'
+
+
 def evidence_errors(root, d, delivery=False, task_rel=None):
     errors, engineering = validate_engineering(root, d, safe_path, delivery, task_rel)
     seen, passed = set(), set()
-    fp = d['candidate']['fingerprint']
+    scope_set = set(d['scope'])
     for e in d['evidence']:
         if not isinstance(e, dict):
             errors.append('证据须为对象')
@@ -247,8 +311,13 @@ def evidence_errors(root, d, delivery=False, task_rel=None):
             seen.add(eid)
         if not all(isinstance(e.get(k), str) and e[k] for k in ('kind', 'command', 'summary', 'environment', 'coverage')):
             errors.append(f'证据字段缺失：{eid}')
-        if e.get('candidate') != fp:
-            errors.append(f'证据陈旧，返回 D4/D5：{eid}')
+        ecand = e.get('candidate')
+        if not isinstance(ecand, str) or re.fullmatch(r'[0-9a-f]{64}', ecand) is None:
+            errors.append(f'证据缺有效 candidate 指纹：{eid}')
+        if 'scope_paths' in e:
+            sp = e.get('scope_paths')
+            if not isinstance(sp, list) or not sp or not all(isinstance(p, str) and p in scope_set for p in sp):
+                errors.append(f'scope_paths 须为非空 scope 子集：{eid}')
         if e.get('status') not in STATUSES:
             errors.append(f'证据状态无效：{eid}')
         if 'exit_code' not in e or (e['exit_code'] is not None and type(e['exit_code']) is not int):
@@ -265,7 +334,8 @@ def evidence_errors(root, d, delivery=False, task_rel=None):
                 require(digest(p.read_bytes()) == e.get('report_sha256'), f'报告内容变化：{report}')
             except Invalid as exc:
                 errors.append(str(exc))
-        if e.get('status') == 'passed' and isinstance(e.get('kind'), str):
+        freshness = _evidence_freshness(d, e)
+        if e.get('status') == 'passed' and isinstance(e.get('kind'), str) and freshness in ('current', 'scoped'):
             passed.add(e['kind'])
     if delivery:
         errors += staged_errors(root, d['candidate'])
@@ -276,6 +346,16 @@ def evidence_errors(root, d, delivery=False, task_rel=None):
         if d['blocked']:
             errors.append(f'任务仍受阻：{d["blocked"]}')
     return errors, engineering
+
+
+def _format_evidence_status(d, e):
+    freshness = _evidence_freshness(d, e)
+    cand_short = str(e.get('candidate') or '')[:8]
+    if freshness == 'current':
+        return f'{e["id"]}={e["status"]}'
+    if freshness == 'scoped':
+        return f'{e["id"]}={e["status"]}@{cand_short}[scoped]'
+    return f'{e["id"]}={e["status"]}@{cand_short}'
 
 
 def main(argv=None):
@@ -290,14 +370,30 @@ def main(argv=None):
         root, task, text, block, d = read_task(args.repo, args.task)
         current = snapshot(root, task.relative_to(root).as_posix(), d)
         if args.action == 'snapshot':
+            prev = d.get('candidate')
+            if (
+                isinstance(prev, dict)
+                and isinstance(prev.get('fingerprint'), str)
+                and prev['fingerprint'] != current['fingerprint']
+                and _parse_prior_candidate(
+                    prev['fingerprint'],
+                    {'base_commit': prev.get('base_commit'), 'files': prev.get('files')},
+                    d['base_commit'],
+                )
+                is not None
+            ):
+                d.setdefault('prior_candidates', {})[prev['fingerprint']] = {
+                    'base_commit': prev['base_commit'],
+                    'files': prev['files'],
+                }
             d['candidate'] = current
             task.write_text(text[:block.start(1)] + json.dumps(d, ensure_ascii=False, indent=2) + text[block.end(1):], encoding='utf-8')
-            print(f'SNAPSHOT {current["fingerprint"]} ({len(current["files"])} files)；旧证据未自动更新')
+            print(f'SNAPSHOT {current["fingerprint"]} ({len(current["files"])} files)；旧证据保留原指纹')
         else:
             require(d['candidate'] == current, '候选内容变化或未冻结，返回 D4（语义变化补行为验证和评审）')
             errors, engineering = evidence_errors(root, d, args.delivery, task.relative_to(root).as_posix())
             require(not errors, '\n'.join(errors))
-            statuses = ', '.join(f'{e["id"]}={e["status"]}' for e in d['evidence']) or '无证据'
+            statuses = ', '.join(_format_evidence_status(d, e) for e in d['evidence']) or '无证据'
             print(('DELIVERY EVIDENCE OK' if args.delivery else 'RECORD OK（不等于验收通过）') + f' {current["fingerprint"]}\n{statuses}')
             if engineering:
                 print('工程职责：' + ', '.join(f'{role}={status}' for role, status in engineering.items()))

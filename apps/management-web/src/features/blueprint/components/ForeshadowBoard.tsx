@@ -12,11 +12,17 @@ import {
 } from "antd";
 import { useEffect, useState } from "react";
 import { adopt, api, scoped, type Json, type Scope } from "../../../shared/api";
-import type { StudioForeshadow } from "../../../shared/studioApi";
+import {
+  fetchStudioOverview,
+  type StudioChapter,
+  type StudioForeshadow,
+  type StudioPagination,
+} from "../../../shared/studioApi";
 import { useWorkspace } from "../../../shared/WorkspaceContext";
 import { effectDetail } from "../../creation/effectDetail";
 
 const ALERTS = [
+  ["unknown", "待核"],
   ["overdue", "超期未回收"],
   ["due_soon", "临期预警"],
   ["active", "推进中"],
@@ -27,12 +33,16 @@ const ALERTS = [
 
 export function ForeshadowBoard({
   rows,
+  chapters = [],
+  pagination,
   canEdit,
   canSecret,
   onChanged,
   onOpen,
 }: {
   rows: StudioForeshadow[];
+  chapters?: StudioChapter[];
+  pagination?: StudioPagination;
   canEdit: boolean;
   canSecret: boolean;
   onChanged: () => void;
@@ -65,6 +75,10 @@ export function ForeshadowBoard({
     }
     try {
       const fresh = await api<Scope>(scoped(scope.id, ""));
+      const unset =
+        targetStatus === "已作废"
+          ? ["resolved_chapter_id", "payoff_chapters", "resolve_unverified"]
+          : [];
       await adopt(
         fresh,
         [
@@ -73,6 +87,7 @@ export function ForeshadowBoard({
             entity_id: row.id,
             expected: row.version,
             data: { status: targetStatus },
+            ...(unset.length ? { unset } : {}),
           },
         ],
         `标成${targetStatus}：` + row.name,
@@ -149,6 +164,15 @@ export function ForeshadowBoard({
                     <h3>{row.name}</h3>
                     <p style={{ margin: "0 0 6px" }}>
                       <Tag>{row.line_type || row.kind}</Tag>
+                      {row.alert_state === "unknown" ? (
+                        <Tag color="volcano">待核（已按未公开隔离）</Tag>
+                      ) : null}
+                      {row.chapter_anchor_missing ? (
+                        <Tag color="warning">章节锚点遗失</Tag>
+                      ) : null}
+                      {row.resolve_unverified ? (
+                        <Tag color="warning">回收实证待核</Tag>
+                      ) : null}
                       {row.alert_state === "overdue" ? (
                         <Tag color="error">超期未回收</Tag>
                       ) : null}
@@ -198,7 +222,11 @@ export function ForeshadowBoard({
                       </Button>
                       <Button
                         size="small"
-                        disabled={!canEdit || row.alert_state === "resolved"}
+                        disabled={
+                          !canEdit ||
+                          row.alert_state === "resolved" ||
+                          row.alert_state === "unknown"
+                        }
                         onClick={() =>
                           void updateForeshadowStatus(row, "已兑现")
                         }
@@ -210,7 +238,11 @@ export function ForeshadowBoard({
                         description="作废后不再计入活跃暗线与催收统计，后续仍可再次编辑恢复。"
                         okText="确认作废"
                         cancelText="取消"
-                        disabled={!canEdit || row.alert_state === "dropped"}
+                        disabled={
+                          !canEdit ||
+                          row.alert_state === "dropped" ||
+                          row.alert_state === "unknown"
+                        }
                         onConfirm={() =>
                           void updateForeshadowStatus(row, "已作废")
                         }
@@ -218,7 +250,11 @@ export function ForeshadowBoard({
                         <Button
                           size="small"
                           danger
-                          disabled={!canEdit || row.alert_state === "dropped"}
+                          disabled={
+                            !canEdit ||
+                            row.alert_state === "dropped" ||
+                            row.alert_state === "unknown"
+                          }
                         >
                           标为已作废
                         </Button>
@@ -240,6 +276,8 @@ export function ForeshadowBoard({
       <ForeshadowForm
         open={open}
         editing={editingRow}
+        chapters={chapters}
+        pagination={pagination}
         canSecret={canSecret}
         onClose={() => {
           setOpen(false);
@@ -255,15 +293,61 @@ export function ForeshadowBoard({
   );
 }
 
+async function resolveChapterIdsByOrder(
+  scopeId: string,
+  initialChapters: StudioChapter[],
+  pagination: StudioPagination | undefined,
+  neededOrders: number[],
+): Promise<Map<number, string>> {
+  const byOrder = new Map<number, string>();
+  for (const ch of initialChapters) {
+    if (typeof ch.book_order === "number") {
+      byOrder.set(ch.book_order, ch.id);
+    }
+  }
+  const hasMissing = () => neededOrders.some((order) => !byOrder.has(order));
+  if (!hasMissing() || !pagination?.truncated) {
+    return byOrder;
+  }
+  let nextOffset = pagination.next_offset;
+  const limit = Math.max(pagination.limit || 200, 1);
+  let guard = 0;
+  while (hasMissing() && typeof nextOffset === "number" && guard < 100) {
+    guard += 1;
+    const page = await fetchStudioOverview(scopeId, {
+      offset: nextOffset,
+      limit,
+    });
+    for (const ch of page.chapters) {
+      if (typeof ch.book_order === "number") {
+        byOrder.set(ch.book_order, ch.id);
+      }
+    }
+    if (
+      !page.pagination?.truncated ||
+      page.pagination.next_offset == null ||
+      page.pagination.next_offset <= nextOffset
+    ) {
+      break;
+    }
+    nextOffset = page.pagination.next_offset;
+  }
+  return byOrder;
+}
+
 function ForeshadowForm({
   open,
   editing,
+  chapters,
+  pagination,
   canSecret,
   onClose,
   onSaved,
 }: {
   open: boolean;
   editing: StudioForeshadow | null;
+  chapters: StudioChapter[];
+  pagination?: StudioPagination;
   canSecret: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -280,7 +364,10 @@ function ForeshadowForm({
       form.setFieldsValue({
         name: editing.name,
         line_type: editing.line_type || "明线",
-        status: editing.status || (editing.planted ? "已埋设" : "待埋设"),
+        status:
+          editing.alert_state === "unknown"
+            ? "待核"
+            : editing.status || (editing.planted ? "已埋设" : "待埋设"),
         planted_chapter: editing.planted_chapter ?? null,
         expected_chapter: editing.expected_chapter ?? null,
         strength: editing.strength ?? null,
@@ -314,13 +401,13 @@ function ForeshadowForm({
           try {
             const fresh = await api<Scope>(scoped(scope.id, ""));
             const hasPlanted =
-              values.planted_chapter !== undefined &&
-              values.planted_chapter !== null;
+              typeof values.planted_chapter === "number" &&
+              values.planted_chapter >= 1;
             const hasExpected =
-              values.expected_chapter !== undefined &&
-              values.expected_chapter !== null;
+              typeof values.expected_chapter === "number" &&
+              values.expected_chapter >= 1;
             const hasStrength =
-              values.strength !== undefined && values.strength !== null;
+              typeof values.strength === "number" && values.strength >= 1;
             const computedStatus =
               values.status && values.status !== "自动按埋设章判断"
                 ? values.status
@@ -328,16 +415,133 @@ function ForeshadowForm({
                   ? "已埋设"
                   : "待埋设";
 
+            const neededOrders: number[] = [];
+            if (hasPlanted && values.planted_chapter >= 1) {
+              neededOrders.push(values.planted_chapter);
+            }
+            if (hasExpected && values.expected_chapter >= 1) {
+              neededOrders.push(values.expected_chapter);
+            }
+            const chapterIdByOrder = await resolveChapterIdsByOrder(
+              scope.id,
+              chapters,
+              pagination,
+              neededOrders,
+            );
+            const matchedPlantedId = hasPlanted
+              ? chapterIdByOrder.get(values.planted_chapter)
+              : undefined;
+            const matchedExpectedId = hasExpected
+              ? chapterIdByOrder.get(values.expected_chapter)
+              : undefined;
+
             if (editing) {
               const data: Json = {
                 status: computedStatus,
                 line_type: values.line_type,
               };
               const unset: string[] = [];
-              if (hasPlanted) data.planted_chapter = values.planted_chapter;
-              else unset.push("planted_chapter");
-              if (hasExpected) data.expected_chapter = values.expected_chapter;
-              else unset.push("expected_chapter");
+              const prevPlanted = editing.planted_chapter ?? null;
+              const nextPlanted = hasPlanted ? values.planted_chapter : null;
+              const plantedChanged = nextPlanted !== prevPlanted;
+              const prevExpected = editing.expected_chapter ?? null;
+              const nextExpected = hasExpected ? values.expected_chapter : null;
+              const expectedChanged = nextExpected !== prevExpected;
+
+              const wasUnverifiedOrMissing = Boolean(
+                editing.chapter_anchor_missing ||
+                  editing.resolve_unverified ||
+                  editing.alert_state === "unknown",
+              );
+
+              if (computedStatus === "待核") {
+                data.plan_state = "unknown";
+              } else if (computedStatus === "待埋设") {
+                data.plan_state = "planned";
+                unset.push(
+                  "chapter_anchor_missing",
+                  "resolve_unverified",
+                  "resolved_chapter_id",
+                  "payoff_chapters",
+                  "actual_chapters",
+                );
+                if (wasUnverifiedOrMissing) {
+                  unset.push(
+                    "planted_chapter_id",
+                    "expected_chapter_id",
+                    "observed_chapters",
+                  );
+                }
+              } else if (computedStatus === "已埋设" || computedStatus === "推进中") {
+                data.plan_state = hasPlanted ? "planted" : "unknown";
+                if (hasPlanted) {
+                  unset.push(
+                    "chapter_anchor_missing",
+                    "resolve_unverified",
+                    "resolved_chapter_id",
+                    "payoff_chapters",
+                  );
+                  if (wasUnverifiedOrMissing) {
+                    unset.push(
+                      "planted_chapter_id",
+                      "expected_chapter_id",
+                      "actual_chapters",
+                      "observed_chapters",
+                    );
+                  }
+                }
+              } else if (computedStatus === "已作废") {
+                data.plan_state = hasPlanted ? "planted" : "planned";
+                unset.push(
+                  "chapter_anchor_missing",
+                  "resolve_unverified",
+                  "resolved_chapter_id",
+                  "payoff_chapters",
+                );
+                if (wasUnverifiedOrMissing) {
+                  unset.push(
+                    "planted_chapter_id",
+                    "expected_chapter_id",
+                    "actual_chapters",
+                    "observed_chapters",
+                  );
+                }
+              }
+
+              // Keep planted_chapter_id in sync whenever planted_chapter is edited, cleared, or re-verified
+              const resolvingUnknown =
+                wasUnverifiedOrMissing && computedStatus !== "待核";
+              if (hasPlanted) {
+                data.planted_chapter = values.planted_chapter;
+                if (plantedChanged || resolvingUnknown) {
+                  if (matchedPlantedId) {
+                    data.planted_chapter_id = matchedPlantedId;
+                    const idx = unset.indexOf("planted_chapter_id");
+                    if (idx >= 0) unset.splice(idx, 1);
+                  } else {
+                    unset.push("planted_chapter_id");
+                  }
+                }
+              } else {
+                unset.push("planted_chapter", "planted_chapter_id");
+              }
+
+              // Keep expected_chapter_id in sync whenever expected_chapter is edited, cleared, or re-verified
+              if (hasExpected) {
+                data.expected_chapter = values.expected_chapter;
+                if (expectedChanged || resolvingUnknown) {
+                  if (matchedExpectedId) {
+                    data.expected_chapter_id = matchedExpectedId;
+                    const idx = unset.indexOf("expected_chapter_id");
+                    if (idx >= 0) unset.splice(idx, 1);
+                  } else {
+                    unset.push("expected_chapter_id");
+                  }
+                }
+              } else {
+                unset.push("expected_chapter", "expected_chapter_id");
+              }
+
               if (hasStrength) data.strength = values.strength;
               else unset.push("strength");
               if (canSecret) {
@@ -347,6 +551,9 @@ function ForeshadowForm({
                   unset.push("secret_note");
                 }
               }
+              const uniqueUnset = Array.from(new Set(unset)).filter(
+                (key) => !(key in data),
+              );
               await adopt(
                 fresh,
                 [
@@ -357,7 +564,7 @@ function ForeshadowForm({
                     name: values.name,
                     text: values.text || "",
                     data,
-                    ...(unset.length ? { unset } : {}),
+                    ...(uniqueUnset.length ? { unset: uniqueUnset } : {}),
                   },
                 ],
                 "编辑伏笔：" + values.name,
@@ -376,10 +583,20 @@ function ForeshadowForm({
                       status: computedStatus,
                       line_type: values.line_type,
                       ...(hasPlanted
-                        ? { planted_chapter: values.planted_chapter }
+                        ? {
+                            planted_chapter: values.planted_chapter,
+                            ...(matchedPlantedId
+                              ? { planted_chapter_id: matchedPlantedId }
+                              : {}),
+                          }
                         : {}),
                       ...(hasExpected
-                        ? { expected_chapter: values.expected_chapter }
+                        ? {
+                            expected_chapter: values.expected_chapter,
+                            ...(matchedExpectedId
+                              ? { expected_chapter_id: matchedExpectedId }
+                              : {}),
+                          }
                         : {}),
                       ...(hasStrength ? { strength: values.strength } : {}),
                       ...(canSecret && values.secret_note?.trim()
@@ -417,23 +634,45 @@ function ForeshadowForm({
           />
         </Form.Item>
         {editing && (
-          <Form.Item name="status" label="状态">
+          <Form.Item
+            name="status"
+            label="状态"
+            extra={
+              editing.alert_state === "unknown" ||
+              editing.resolve_unverified ||
+              editing.chapter_anchor_missing
+                ? "待核条目不能直接改为「已兑现」：请先核定为「已埋设」「推进中」「待埋设」或「已作废」；若需核定真实回收章，请先写完回收章或通过 CLI 执行 promise verify --resolved-ch。"
+                : undefined
+            }
+          >
             <Select
-              options={["待埋设", "已埋设", "推进中", "已兑现", "已作废"].map(
-                (value) => ({
-                  value,
-                  label: value,
-                }),
-              )}
+              options={[
+                ...(editing.alert_state === "unknown" || editing.status === "待核"
+                  ? [{ value: "待核", label: "待核" }]
+                  : []),
+                { value: "待埋设", label: "待埋设" },
+                { value: "已埋设", label: "已埋设" },
+                { value: "推进中", label: "推进中" },
+                {
+                  value: "已兑现",
+                  label: "已兑现",
+                  disabled: Boolean(
+                    editing.alert_state === "unknown" ||
+                      editing.resolve_unverified ||
+                      editing.chapter_anchor_missing,
+                  ),
+                },
+                { value: "已作废", label: "已作废" },
+              ]}
             />
           </Form.Item>
         )}
         <Space wrap size={16}>
           <Form.Item name="planted_chapter" label="埋设章">
-            <InputNumber min={0} />
+            <InputNumber min={1} />
           </Form.Item>
           <Form.Item name="expected_chapter" label="期望回收章">
-            <InputNumber min={0} />
+            <InputNumber min={1} />
           </Form.Item>
           <Form.Item name="strength" label="强度（1–5）">
             <InputNumber min={1} max={5} />

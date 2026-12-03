@@ -221,11 +221,11 @@ class TestPlatinumUpgrade(unittest.TestCase):
         self.assertIn("绝境悬刀钩", pack2)
         self.assertIn("玄铁重剑裹着寒光当头劈落", pack2)
 
-        # 若第 2 章开头完全切镜头写无关日常，check_chapter 给出跨章断章承接告警
-        self.ok("promise", "add", self.book, "--type", "悬念", "--content", "神秘黑衣人身份", "--ch", "2")
-        self.ok("chapter", "hook", self.book, 2, "--type", "半步揭晓钩", "--intensity", "4")
+        # 若第 2 章开头完全切镜头写无关日常，写完正文再回写承诺与钩子，check_chapter 给出跨章断章承接告警
         filler = "".join(f"清晨集市热闹第{i}摊开张卖热汤面。" for i in range(1, 240))
         self.write("04-正文/第0002章-反杀.md", filler)
+        self.ok("promise", "add", self.book, "--type", "悬念", "--content", "神秘黑衣人身份", "--ch", "2")
+        self.ok("chapter", "hook", self.book, 2, "--type", "半步揭晓钩", "--intensity", "4")
         code, res_raw = run(self.book, 2, script=CHECK)
         self.assertEqual(code, 0, res_raw)
         res = json.loads(res_raw)
@@ -289,7 +289,8 @@ class TestPlatinumUpgrade(unittest.TestCase):
         self.assertIn("底层台账或场景卡已变更", stale_warned)
         self.assertIn("出品人拍板：第 2 章提前给一次反击小爽！", stale_warned)
 
-        # Grill-Me 铁律与全网框架校验：活跃暗线封顶 5 条超载报警 ＋ 10 章单元中点攻守锚与「十章一响」检查
+        # Grill-Me 铁律与全网框架校验：第 1 章已写正文下新增 5 条真实已埋暗线，活跃暗线共 6 条 > 封顶 5 条触发超载报警
+        self.write("04-正文/第0001章-试炼.md", "寒夜矿洞铁灯摇曳，陆言收起账本。" * 100)
         for k in range(2, 7):
             self.ok("promise", "add", self.book, "--type", "伏笔", "--line", "暗线",
                     "--content", f"第{k}条暗线谜团", "--ch", "1", "--cover", f"旧物{k}")

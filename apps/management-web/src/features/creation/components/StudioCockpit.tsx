@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  Collapse,
   Form,
   Input,
   Modal,
@@ -47,6 +48,7 @@ const PRESETS: { label: string; stages: PipelineStage[] | null }[] = [
 ];
 
 const ALERT_LABEL: Record<string, string> = {
+  unknown: "待核",
   overdue: "超期未回收",
   due_soon: "临期预警",
   active: "推进中",
@@ -181,6 +183,17 @@ export function StudioCockpit({
     stages !== null &&
     stages.length === 1 &&
     stages[0] === "judge";
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const isContinueMode = !selectionOnly && stages === null;
+  const isJudgeMode = !selectionOnly && judgeOnly;
+  const isSelectionMode =
+    selectionOnly && !delegationId && sameStages(stages, ["revise", "judge"]);
+  const hasCustomAdvanced =
+    Boolean(delegationId) ||
+    (stages !== null &&
+      !judgeOnly &&
+      !(selectionOnly && sameStages(stages, ["revise", "judge"])));
+  const showAdvanced = advancedOpen || Boolean(stageError) || blockedStages;
 
   return (
     <aside className="studio-cockpit" aria-label="出品人工作舱">
@@ -201,55 +214,37 @@ export function StudioCockpit({
             label: "AI 协同",
             children: (
               <div className="studio-tab">
-                <div className="studio-presets">
-                  {PRESETS.map((preset) => (
-                    <Button
-                      key={preset.label}
-                      type={
-                        sameStages(stages, preset.stages)
-                          ? "primary"
-                          : "default"
-                      }
-                      onClick={() => onStages(preset.stages)}
-                    >
-                      {preset.label}
-                    </Button>
-                  ))}
+                <div className="studio-presets" role="group" aria-label="日常操作">
+                  <Button
+                    type={isContinueMode ? "primary" : "default"}
+                    onClick={() => {
+                      onSelectionOnly(false);
+                      onStages(null);
+                    }}
+                  >
+                    续写
+                  </Button>
+                  <Button
+                    type={isJudgeMode ? "primary" : "default"}
+                    onClick={() => {
+                      onDelegation(undefined);
+                      onSelectionOnly(false);
+                      onStages(["judge"]);
+                    }}
+                  >
+                    审稿
+                  </Button>
+                  <Button
+                    type={isSelectionMode ? "primary" : "default"}
+                    onClick={() => {
+                      onDelegation(undefined);
+                      onSelectionOnly(true);
+                      onStages(["revise", "judge"]);
+                    }}
+                  >
+                    改选段
+                  </Button>
                 </div>
-                <div className="studio-checks">
-                  {(Object.keys(STAGE_LABELS) as PipelineStage[]).map(
-                    (stage) => (
-                      <Checkbox
-                        key={stage}
-                        checked={!!stages?.includes(stage)}
-                        onChange={(event) => {
-                          const base = stages ?? [];
-                          const next = event.target.checked
-                            ? [...base, stage]
-                            : base.filter((item) => item !== stage);
-                          onStages(next.length ? normalizeStages(next) : []);
-                        }}
-                      >
-                        {STAGE_LABELS[stage]}
-                      </Checkbox>
-                    ),
-                  )}
-                </div>
-                {stageError ? (
-                  <p className="creation-note" role="alert">
-                    {stageError}
-                  </p>
-                ) : blockedStages ? (
-                  <p>先选择至少一道工序</p>
-                ) : null}
-                <Select
-                  aria-label="评分方案"
-                  disabled={phase !== "idle" || !canEdit}
-                  value={scheme}
-                  options={schemeOptions}
-                  onChange={onScheme}
-                  style={{ width: "100%" }}
-                />
                 <Input.TextArea
                   aria-label="创作目标"
                   autoSize={{ minRows: 3, maxRows: 8 }}
@@ -258,7 +253,9 @@ export function StudioCockpit({
                   placeholder={
                     judgeOnly
                       ? "可选：留空将自动按当前章节执行独立质量审评与硬伤排查"
-                      : "例如：续写渡河这一章，让主角在救人和保住身份之间做出选择。"
+                      : selectionOnly
+                        ? "例如：把这段对话改得更克制，删掉直白解释。"
+                        : "例如：续写渡河这一章，让主角在救人和保住身份之间做出选择。"
                   }
                 />
                 <Input.TextArea
@@ -266,7 +263,7 @@ export function StudioCockpit({
                   autoSize={{ minRows: 2, maxRows: 6 }}
                   value={guidance}
                   onChange={(event) => onGuidance(event.target.value)}
-                  placeholder="出品人方向指引"
+                  placeholder="出品人方向指引（可选）"
                 />
                 <div className="studio-switch">
                   <Switch
@@ -277,23 +274,6 @@ export function StudioCockpit({
                   <span>只改选中的段</span>
                 </div>
                 {blockedSelection ? <p>先在稿纸里选中要改的段</p> : null}
-                {(delegations.length > 0 || delegationId) && (
-                  <Select
-                    aria-label="成果采用方式"
-                    value={delegationId || "manual"}
-                    style={{ width: "100%" }}
-                    onChange={(value) =>
-                      onDelegation(value === "manual" ? undefined : value)
-                    }
-                    options={[
-                      { value: "manual", label: "完成后由我审核采用" },
-                      ...delegations.map((item) => ({
-                        value: item.id,
-                        label: item.label,
-                      })),
-                    ]}
-                  />
-                )}
                 <div className="studio-capsules">
                   {sourceIds.map((id) => (
                     <Button
@@ -330,6 +310,122 @@ export function StudioCockpit({
                   multiple
                   value={sourceIds}
                   onChange={onSourceIds}
+                />
+                {delegationId ? (
+                  <div className="studio-switch" role="status">
+                    <Tag color="gold">自动定稿生效中</Tag>
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() => setAdvancedOpen(true)}
+                    >
+                      在高级区查看/取消
+                    </Button>
+                  </div>
+                ) : null}
+                <Collapse
+                  size="small"
+                  activeKey={showAdvanced ? ["advanced"] : []}
+                  onChange={(keys) => {
+                    const list = Array.isArray(keys) ? keys : [keys];
+                    setAdvancedOpen(list.includes("advanced"));
+                  }}
+                  items={[
+                    {
+                      key: "advanced",
+                      label: (
+                        <span>
+                          工序与评分（高级）
+                          {delegationId ? (
+                            <>
+                              {" "}
+                              <Tag color="gold">已设自动定稿</Tag>
+                            </>
+                          ) : hasCustomAdvanced ? (
+                            <>
+                              {" "}
+                              <Tag>已自定义</Tag>
+                            </>
+                          ) : null}
+                        </span>
+                      ),
+                      children: (
+                        <div className="studio-tab">
+                          <div className="studio-presets">
+                            {PRESETS.map((preset) => (
+                              <Button
+                                size="small"
+                                key={preset.label}
+                                type={
+                                  sameStages(stages, preset.stages)
+                                    ? "primary"
+                                    : "default"
+                                }
+                                onClick={() => onStages(preset.stages)}
+                              >
+                                {preset.label}
+                              </Button>
+                            ))}
+                          </div>
+                          <div className="studio-checks">
+                            {(Object.keys(STAGE_LABELS) as PipelineStage[]).map(
+                              (stage) => (
+                                <Checkbox
+                                  key={stage}
+                                  checked={!!stages?.includes(stage)}
+                                  onChange={(event) => {
+                                    const base = stages ?? [];
+                                    const next = event.target.checked
+                                      ? [...base, stage]
+                                      : base.filter((item) => item !== stage);
+                                    onStages(
+                                      next.length ? normalizeStages(next) : [],
+                                    );
+                                  }}
+                                >
+                                  {STAGE_LABELS[stage]}
+                                </Checkbox>
+                              ),
+                            )}
+                          </div>
+                          {stageError ? (
+                            <p className="creation-note" role="alert">
+                              {stageError}
+                            </p>
+                          ) : blockedStages ? (
+                            <p>先选择至少一道工序</p>
+                          ) : null}
+                          <Select
+                            aria-label="评分方案"
+                            disabled={phase !== "idle" || !canEdit}
+                            value={scheme}
+                            options={schemeOptions}
+                            onChange={onScheme}
+                            style={{ width: "100%" }}
+                          />
+                          {(delegations.length > 0 || delegationId) && (
+                            <Select
+                              aria-label="成果采用方式"
+                              value={delegationId || "manual"}
+                              style={{ width: "100%" }}
+                              onChange={(value) =>
+                                onDelegation(
+                                  value === "manual" ? undefined : value,
+                                )
+                              }
+                              options={[
+                                { value: "manual", label: "完成后由我审核采用" },
+                                ...delegations.map((item) => ({
+                                  value: item.id,
+                                  label: item.label,
+                                })),
+                              ]}
+                            />
+                          )}
+                        </div>
+                      ),
+                    },
+                  ]}
                 />
                 <Button
                   type="primary"

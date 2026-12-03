@@ -8,14 +8,84 @@ from pathlib import Path
 from ..foundation.core import (DARK_LINE_COOL, EVENTS, FACTS, KNOWLEDGE, NON_READER_TYPES, OPEN_STATES, PROMISE_LINES, PROMISES, PROMISE_PREFIX, PROMISE_TYPES, as_int, current_chapter, die, ledger, load, mood_of, next_id, open_unit, parse_window, read_json, save, scene_path, split_names, unit_for_chapter, write_json)
 
 
+def _written_chapter_seqs(book_dir: Path, d: dict) -> set:
+    written = set()
+    for c in d.get("chapters", []):
+        seq = as_int(c.get("seq"))
+        if seq is None or seq < 1:
+            continue
+        if c.get("status") in ("drafted", "reviewing", "checking", "revising", "done"):
+            written.add(seq)
+            continue
+        rel = str(c.get("file") or "").strip()
+        if rel:
+            fp = book_dir / rel
+            if fp.is_file() and fp.read_text("utf-8", errors="ignore").strip():
+                written.add(seq)
+    return written
+
+
+def _planned_chapter_seqs(book_dir: Path, d: dict) -> set:
+    written = _written_chapter_seqs(book_dir, d)
+    out = set()
+    for c in d.get("chapters", []):
+        seq = as_int(c.get("seq"))
+        if seq is not None and seq >= 1 and seq not in written:
+            out.add(seq)
+    return out
+
+
+def promise_plan_state(p) -> str:
+    ps = str(p.get("plan_state") or "").strip()
+    st = str(p.get("status") or "").strip()
+    if ps == "unknown" or bool(p.get("chapter_anchor_missing")) or st in ("悬置", "待核", "unknown"):
+        return "unknown"
+    if ps == "planned":
+        return "planned"
+    if ps == "planted":
+        return "planted"
+    if st in OPEN_STATES:
+        return "planted" if as_int(p.get("created_ch")) is not None else "unknown"
+    if bool(p.get("resolve_unverified")):
+        return "unknown"
+    return "planted"
+
+
+def is_unverified_resolve(p) -> bool:
+    return bool(p.get("resolve_unverified"))
+
+
+def promise_needs_verify(p) -> bool:
+    return (
+        promise_plan_state(p) == "unknown"
+        or is_unverified_resolve(p)
+        or bool(p.get("chapter_anchor_missing"))
+    )
+
+
+def is_promise_planted(p) -> bool:
+    return promise_plan_state(p) == "planted" and not bool(p.get("chapter_anchor_missing"))
+
+
 def promise_overdue(p, cur: int) -> bool:
     if p.get("status") not in OPEN_STATES or p.get("type") in ("期权", "母题"):
+        return False
+    if promise_plan_state(p) in ("planned", "unknown") or bool(p.get("chapter_anchor_missing")):
         return False
     if p.get("type") == "暂定决策":
         dl = as_int(p.get("deadline"))
         return dl is not None and dl < cur
     w = p.get("window")
     return bool(w) and w[1] < cur
+
+
+def promise_unplanted_due(p, cur: int, ahead: int = 3) -> bool:
+    if p.get("status") not in OPEN_STATES or p.get("type") in ("期权", "母题", "暂定决策"):
+        return False
+    if promise_plan_state(p) != "planned":
+        return False
+    w = p.get("window")
+    return bool(w) and w[1] <= cur + ahead
 
 
 def promise_due_soon(p, cur: int, ahead: int = 3) -> bool:
@@ -38,6 +108,8 @@ def promise_summary(book_dir: Path, d: dict) -> dict:
         "options": live("期权"),
         "motifs": live("母题"),
         "pending_decisions": live("暂定决策"),
+        "planned": sum(1 for p in reader if p.get("status") in OPEN_STATES and promise_plan_state(p) == "planned"),
+        "unknown": sum(1 for p in reader if promise_needs_verify(p)),
     }
 
 
@@ -50,7 +122,11 @@ def is_dropped(p) -> bool:
 
 
 def paid_ch(p):
-    return as_int(p.get("resolved_ch")) if is_paid(p) else None
+    if not is_paid(p):
+        return None
+    if is_unverified_resolve(p) or bool(p.get("chapter_anchor_missing")) or promise_plan_state(p) == "unknown":
+        return None
+    return as_int(p.get("resolved_ch"))
 
 
 def dropped_ch(p):
@@ -65,7 +141,7 @@ def chapter_touches(items, seq: int):
     for p in items:
         if p.get("type") in NON_READER_TYPES:
             continue
-        if p.get("created_ch") == seq:
+        if is_promise_planted(p) and p.get("created_ch") == seq:
             hits.append((p["id"], "建立"))
         if any(e.get("ch") == seq for e in p.get("progress", [])):
             hits.append((p["id"], "推进"))
@@ -103,6 +179,8 @@ def dark_line_cooling(items, seq: int, limit: int = DARK_LINE_COOL) -> list:
     for p in items:
         if p.get("type") == "暂定决策":
             continue
+        if not is_promise_planted(p) or is_unverified_resolve(p):
+            continue
         if is_dropped(p):
             unrevealed = (dropped_ch(p) or 0) > seq
         else:
@@ -112,8 +190,8 @@ def dark_line_cooling(items, seq: int, limit: int = DARK_LINE_COOL) -> list:
         line = infer_line(p)
         if line not in ("暗线", "灰线"):
             continue
-        created = as_int(p.get("created_ch")) or 0
-        if created >= seq:
+        created = as_int(p.get("created_ch"))
+        if created is None or created <= 0 or created >= seq:
             continue
         gap = seq - promise_last_touch(p, before_seq=seq)
         if gap >= limit:
@@ -173,10 +251,13 @@ def reader_now_lines(book_dir: Path, d: dict, seq: int, top: int = 5, mask_truth
     out += [f"- {k['id']} {k['fact']}——{'、'.join(k['unknown_to'])} 还不知道" for k in gaps[:top]] or ["- （无登记的信息差）"]
     out += ["", "**在等什么（强度最高的开放承诺）**"]
     waiting = [p for p in items if p.get("type") not in NON_READER_TYPES
+               and is_promise_planted(p)
+               and not is_unverified_resolve(p)
                and (p.get("status") in OPEN_STATES
                     or (is_paid(p) and (paid_ch(p) or 0) >= seq)
                     or (is_dropped(p) and (dropped_ch(p) or 0) > seq))
-               and (as_int(p.get("created_ch")) or 0) < seq
+               and as_int(p.get("created_ch")) is not None
+               and 0 < as_int(p.get("created_ch")) < seq
                and not (mask_truth and is_secret_foreshadow(p))]
     waiting.sort(key=lambda p: (-(p.get("strength") or 0), as_int(p.get("created_ch")) or 0))
     lines = []
@@ -216,12 +297,26 @@ def reader_now_lines(book_dir: Path, d: dict, seq: int, top: int = 5, mask_truth
     tired += [f"爽感谱系第 {x} 型近 10 章兑现了 {desires.count(x)} 次" for x in dict.fromkeys(desires) if desires.count(x) >= 3]
     out += [f"- {t}" for t in tired] or ["- （无明显重复）"]
     ref_ch = min(current_chapter(d), max(seq - 1, 0))
-    alerts = [p for p in items if (as_int(p.get("created_ch")) or 0) < seq
-              and (promise_overdue(p, ref_ch) or promise_due_soon(p, ref_ch))
-              and not (mask_truth and is_secret_foreshadow(p))]
+    alerts = [
+        p for p in items
+        if is_promise_planted(p)
+        and not is_unverified_resolve(p)
+        and as_int(p.get("created_ch")) is not None
+        and (
+            (p.get("type") == "暂定决策" and 0 <= as_int(p.get("created_ch")) < seq)
+            or (p.get("type") != "暂定决策" and 0 < as_int(p.get("created_ch")) < seq)
+        )
+        and (promise_overdue(p, ref_ch) or promise_due_soon(p, ref_ch))
+        and not (mask_truth and is_secret_foreshadow(p))
+    ]
     if alerts:
         out += ["", "**到期提醒**"]
         out += [f"- {p['id']} [{p['type']}] {p['content']}" for p in alerts]
+    if not mask_truth:
+        unverified = [p for p in items if p.get("type") not in NON_READER_TYPES and promise_needs_verify(p)]
+        if unverified:
+            out += ["", "**待核伏笔告警（保留原值，已按未公开隔离）**"]
+            out += [f"- {p['id']} [{p['type']}]（状态待核，请先 promise verify 核定）" for p in unverified]
     return out
 
 
@@ -309,6 +404,21 @@ def cmd_water(a):
     sys.exit(1)
 
 
+def _promise_state_badge(p) -> str:
+    if promise_needs_verify(p):
+        reasons = []
+        if p.get("chapter_anchor_missing"):
+            reasons.append("锚点遗失")
+        if is_unverified_resolve(p):
+            reasons.append("回收待核")
+        if not reasons:
+            reasons.append("缺实证")
+        return f" [待核:{'、'.join(reasons)}]"
+    if promise_plan_state(p) == "planned":
+        return " [待埋]"
+    return ""
+
+
 def cmd_promise(a):
     book_dir = Path(a.book_dir)
     load(book_dir)
@@ -324,14 +434,21 @@ def cmd_promise(a):
                 continue
             if getattr(a, "line", None) and infer_line(p) != a.line:
                 continue
-            flag = " 逾期" if promise_overdue(p, cur) else (" 将到期" if promise_due_soon(p, cur) else "")
+            flag = " 逾期" if promise_overdue(p, cur) else (
+                " 待埋临期" if promise_unplanted_due(p, cur) else (
+                    " 将到期" if promise_due_soon(p, cur) else ""
+                )
+            )
+            badge = _promise_state_badge(p)
             w = p.get("window")
             when = f" 窗口{w[0]}-{w[1]}" if w else (f" 最晚{p['deadline']}" if p.get("deadline") else "")
             ltag = f"·{p['line']}" if p.get("line") else ""
             extra = f"｜伪装:{p['surface_cover']}" if p.get("surface_cover") else ""
             if getattr(a, "show_truth", False) and p.get("true_meaning"):
                 extra += f"｜真相:{p['true_meaning']}"
-            print(f"{p['id']} [{p['type']}{ltag}] 强度{p.get('strength')} {p['status']} 第{p.get('created_ch')}章起{when}{flag}  {p['content']}{extra}")
+            ch_val = p.get("created_ch")
+            ch_txt = f"第{ch_val}章起" if ch_val is not None else "未定章"
+            print(f"{p['id']} [{p['type']}{ltag}] 强度{p.get('strength')} {p['status']}{badge} {ch_txt}{when}{flag}  {p['content']}{extra}")
         return
     if a.action == "add":
         if a.type not in PROMISE_TYPES:
@@ -342,11 +459,35 @@ def cmd_promise(a):
             die("暂定决策必须给 --deadline（章号或节点，如 22 或 第一卷卷复盘）")
         if not 1 <= a.strength <= 5:
             die("--strength 取 1–5")
+        d = load(book_dir)
+        is_planned = bool(getattr(a, "planned", False))
+        written = _written_chapter_seqs(book_dir, d)
+        planned_chs = _planned_chapter_seqs(book_dir, d)
+        max_written = max(written, default=0)
+        auto_planned = (
+            a.type != "暂定决策"
+            and not is_planned
+            and (
+                (bool(written) and (a.ch > max_written or a.ch in planned_chs))
+                or (a.type == "伏笔" and a.ch in planned_chs)
+            )
+        )
+        auto_planted = (
+            a.type != "暂定决策"
+            and not is_planned
+            and a.ch in written
+        )
+        created_val = None if (is_planned and (a.ch is None or a.ch <= 0)) else a.ch
         pid = next_id(items, PROMISE_PREFIX.get(a.type, PROMISE_PREFIX["*"]))
         rec = {
             "id": pid, "type": a.type, "content": a.content, "strength": a.strength,
-            "created_ch": a.ch, "window": parse_window(a.window), "deadline": a.deadline,
+            "created_ch": created_val, "window": parse_window(a.window), "deadline": a.deadline,
             "desire": a.desire, "status": "开放", "progress": [], "resolved_ch": None}
+        if is_planned or auto_planned:
+            rec["plan_state"] = "planned"
+        elif auto_planted:
+            rec["plan_state"] = "planted"
+            rec["plant_evidence"] = ["chapter_written"]
         if getattr(a, "line", None):
             rec["line"] = a.line
         if getattr(a, "cover", None):
@@ -354,13 +495,127 @@ def cmd_promise(a):
         if getattr(a, "truth", None):
             rec["true_meaning"] = a.truth
         items.append(rec)
-        msg = f"OK {pid} [{a.type}{('·' + a.line) if getattr(a, 'line', None) else ''}] 第{a.ch}章建立"
+        ch_msg = f"第{created_val}章" if created_val is not None else "待埋设"
+        msg = f"OK {pid} [{a.type}{('·' + a.line) if getattr(a, 'line', None) else ''}] {ch_msg}建立"
+    elif a.action == "verify":
+        p = next((x for x in items if x["id"] == a.id), None)
+        if not p:
+            die(f"承诺台账中没有 {a.id}")
+        target_state = getattr(a, "state", None)
+        plant_ch = getattr(a, "plant_ch", None)
+        resolved_ch = getattr(a, "resolved_ch", None)
+        if not target_state and resolved_ch is None:
+            die("核定必须指定 --state planted|planned 或 --resolved-ch <章号>")
+        if resolved_ch is not None:
+            if resolved_ch < 1:
+                die("--resolved-ch 必须是 >= 1 的有效章号")
+            was_anchor_missing = bool(p.get("chapter_anchor_missing"))
+            if plant_ch is not None:
+                if plant_ch < 1 or plant_ch > resolved_ch:
+                    die("--plant-ch 必须是 >= 1 且不晚于 --resolved-ch 的有效章号")
+                p["created_ch"] = plant_ch
+                p.pop("planted_chapter_id", None)
+                p.setdefault("plant_evidence", [])
+                if "author_verified" not in p["plant_evidence"]:
+                    p["plant_evidence"].append("author_verified")
+            elif was_anchor_missing:
+                p.pop("planted_chapter_id", None)
+            if was_anchor_missing:
+                p.pop("expected_chapter_id", None)
+            p["status"] = "已兑现"
+            p["plan_state"] = "planted"
+            p["resolved_ch"] = resolved_ch
+            p.pop("resolved_chapter_id", None)
+            p.pop("dropped_ch", None)
+            p.pop("resolve_unverified", None)
+            p.pop("raw_resolved_ch", None)
+            p.pop("chapter_anchor_missing", None)
+            p.pop("sync_warnings", None)
+            p.setdefault("resolve_evidence", [])
+            if "author_verified" not in p["resolve_evidence"]:
+                p["resolve_evidence"].append("author_verified")
+            if getattr(a, "note", None):
+                p["verify_note"] = a.note
+            msg = f"OK {a.id} 已核定为第{resolved_ch}章实际兑现"
+        elif target_state == "planted":
+            if plant_ch is None or plant_ch < 1:
+                die("核定为已埋设必须指定 --plant-ch <章号>（>= 1）")
+            p["created_ch"] = plant_ch
+            p["plan_state"] = "planted"
+            p["resolved_ch"] = None
+            p.pop("planted_chapter_id", None)
+            p.pop("expected_chapter_id", None)
+            p.pop("resolved_chapter_id", None)
+            p.pop("dropped_ch", None)
+            p.pop("resolve_unverified", None)
+            p.pop("raw_resolved_ch", None)
+            p.pop("resolve_evidence", None)
+            p.pop("chapter_anchor_missing", None)
+            p.pop("raw_created_ch", None)
+            p.pop("raw_status", None)
+            p.pop("raw_studio_status", None)
+            p.pop("sync_warnings", None)
+            if p.get("status") not in OPEN_STATES:
+                has_prog = any(as_int(e.get("ch")) is not None for e in p.get("progress", []))
+                p["status"] = "推进中" if has_prog else "开放"
+            p.setdefault("plant_evidence", [])
+            if "author_verified" not in p["plant_evidence"]:
+                p["plant_evidence"].append("author_verified")
+            if getattr(a, "note", None):
+                p["verify_note"] = a.note
+            msg = f"OK {a.id} 已核定为第{plant_ch}章已埋设"
+        else:  # planned
+            if plant_ch is not None and plant_ch < 1:
+                die("--plant-ch 必须是 >= 1 的有效章号")
+            p["plan_state"] = "planned"
+            p["resolved_ch"] = None
+            if plant_ch is not None:
+                p["created_ch"] = plant_ch
+            elif p.get("raw_created_ch") is not None or p.get("status") in ("悬置", "待核"):
+                p["created_ch"] = None
+            p.pop("planted_chapter_id", None)
+            p.pop("expected_chapter_id", None)
+            p.pop("resolved_chapter_id", None)
+            p.pop("dropped_ch", None)
+            p.pop("resolve_unverified", None)
+            p.pop("raw_resolved_ch", None)
+            p.pop("resolve_evidence", None)
+            p.pop("chapter_anchor_missing", None)
+            p.pop("raw_created_ch", None)
+            p.pop("raw_status", None)
+            p.pop("raw_studio_status", None)
+            p.pop("sync_warnings", None)
+            if p.get("status") not in OPEN_STATES:
+                p["status"] = "开放"
+            if getattr(a, "note", None):
+                p["verify_note"] = a.note
+            msg = f"OK {a.id} 已核定为待埋设（planned）"
     else:
         p = next((x for x in items if x["id"] == a.id), None)
         if not p:
             die(f"承诺台账中没有 {a.id}")
+        if promise_needs_verify(p):
+            die(
+                f"{a.id} 当前处于待核状态（plan_state={promise_plan_state(p)}），不能直接 {a.action}；"
+                f"请先执行 `promise verify {book_dir} {a.id} --state planted --plant-ch <章号>` 或 `--state planned` 显式核定"
+            )
         if p.get("status") not in OPEN_STATES:
             die(f"{a.id} 状态为 {p.get('status')}，不能再 {a.action}")
+        cur_plan_state = promise_plan_state(p)
+        if cur_plan_state == "planned" and a.action in ("touch", "resolve"):
+            plant_ch = getattr(a, "plant_ch", None)
+            if plant_ch is None:
+                die(
+                    f"{a.id} 当前为待埋设（plan_state=planned），执行 {a.action} 必须先通过 --plant-ch <章号> 确认实际埋设章"
+                )
+            if plant_ch < 1 or plant_ch > a.ch:
+                die("--plant-ch 必须是 >= 1 且不晚于 --ch 的有效章号")
+            p["created_ch"] = plant_ch
+            p["plan_state"] = "planted"
+            p.pop("planted_chapter_id", None)
+            p.setdefault("plant_evidence", [])
+            if "cli_plant_ch" not in p["plant_evidence"]:
+                p["plant_evidence"].append("cli_plant_ch")
         if a.action == "touch":
             if getattr(a, "line", None):
                 if a.line not in PROMISE_LINES:
@@ -378,11 +633,21 @@ def cmd_promise(a):
                     p.pop("true_meaning", None)
             p.setdefault("progress", []).append({"ch": a.ch, "note": a.note or ""})
             p["status"] = "推进中"
+            if "plan_state" in p:
+                p["plan_state"] = "planted"
             msg = f"OK {a.id} 第{a.ch}章推进"
         elif a.action == "resolve":
             p["status"] = "已兑现"
             p["resolved_ch"] = a.ch
+            p.pop("resolved_chapter_id", None)
             p.pop("dropped_ch", None)
+            p.pop("resolve_unverified", None)
+            p.pop("raw_resolved_ch", None)
+            if "plan_state" in p:
+                p["plan_state"] = "planted"
+            p.setdefault("resolve_evidence", [])
+            if "cli_resolve" not in p["resolve_evidence"]:
+                p["resolve_evidence"].append("cli_resolve")
             if a.note:
                 p["resolve_note"] = a.note
             msg = f"OK {a.id} 第{a.ch}章兑现"
@@ -391,6 +656,7 @@ def cmd_promise(a):
                 die("延期必须写 --note（用什么强化让读者继续等，如\"第 30 章再露一角\"）")
             old = p.get("window")
             p["window"] = parse_window(a.window)
+            p.pop("expected_chapter_id", None)
             p.setdefault("progress", []).append({"ch": None, "note": f"延期 {old}→{p['window']}：{a.note}"})
             msg = f"OK {a.id} 延期到第 {p['window'][0]}–{p['window'][1]} 章"
         elif a.action == "drop":

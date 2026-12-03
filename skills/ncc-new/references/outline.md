@@ -30,7 +30,7 @@
 
 ## 承诺登记与明·暗·灰三线织网（→ 06-台账/承诺台账.json）
 
-大纲与写作期的承诺一律按**明线（眼前破局与晋升）、暗线（幕后棋局与终极真相）、灰线（草蛇灰线物件与人物命运余味）**分层登记：`ncc_state.py promise add --type … --line 明线|暗线|灰线 --content … --ch <计划建立章> --strength 1-5 --window A-B [--cover 明面伪装] [--truth 里层真相]`。爽点欠账加 `--desire <谱系编号>`。
+大纲与写作期的承诺一律按**明线（眼前破局与晋升）、暗线（幕后棋局与终极真相）、灰线（草蛇灰线物件与人物命运余味）**分层登记：大纲规划期加 `--planned`（`ncc_state.py promise add --type … --line 明线|暗线|灰线 --content … --ch <计划建立章> --planned --strength 1-5 --window A-B [--cover 明面伪装] [--truth 里层真相]`），爽点欠账加 `--desire <谱系编号>`；正文落地后经 `promise verify --state planted --plant-ch <本章>` 或 `promise touch --plant-ch <本章>` 确认已埋。
 
 - **明线遮眼法（一石二鸟）**：暗线伏笔绝不孤立硬写，必须填 `--cover`（当下在明线充当什么普通战利品/交易/闲笔）与 `--truth`（揭晓时的真相）。`pack` 在未揭晓章只把 `--cover` 给写手并拦截 `--truth`，杜绝剧透式笔法。
 - **暗香不断档**：暗线冷却达 8 章，`reader-now`、`brief` 与 `sandbox` 自动预警，须在下一批明线戏中顺手擦碰（`touch`）。

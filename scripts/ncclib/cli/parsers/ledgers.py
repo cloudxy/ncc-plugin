@@ -12,15 +12,22 @@ def register_promise(sub):
     q.add_argument("--content", required=True); q.add_argument("--ch", type=int, required=True)
     q.add_argument("--strength", type=int, default=3); q.add_argument("--window"); q.add_argument("--deadline")
     q.add_argument("--desire"); q.add_argument("--line"); q.add_argument("--cover"); q.add_argument("--truth")
+    q.add_argument("--planned", action="store_true")
     for act in ("touch", "resolve"):
         q = ps.add_parser(act); q.add_argument("book_dir"); q.add_argument("id")
         q.add_argument("--ch", type=int, required=True); q.add_argument("--note")
+        q.add_argument("--plant-ch", type=int, dest="plant_ch")
         if act == "touch":
             q.add_argument("--line"); q.add_argument("--cover"); q.add_argument("--truth")
     q = ps.add_parser("reschedule"); q.add_argument("book_dir"); q.add_argument("id")
     q.add_argument("--window", required=True); q.add_argument("--note", required=True); q.add_argument("--ch", type=int)
     q = ps.add_parser("drop"); q.add_argument("book_dir"); q.add_argument("id")
     q.add_argument("--ch", type=int, required=True); q.add_argument("--compensation", required=True)
+    q = ps.add_parser("verify"); q.add_argument("book_dir"); q.add_argument("id")
+    q.add_argument("--state", choices=("planted", "planned"))
+    q.add_argument("--plant-ch", type=int, dest="plant_ch")
+    q.add_argument("--resolved-ch", type=int, dest="resolved_ch")
+    q.add_argument("--note")
     q = ps.add_parser("list"); q.add_argument("book_dir"); q.add_argument("--open", action="store_true"); q.add_argument("--type"); q.add_argument("--line"); q.add_argument("--show-truth", action="store_true")
     p.set_defaults(fn=cmd_promise)
 

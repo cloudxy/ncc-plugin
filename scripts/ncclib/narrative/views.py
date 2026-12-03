@@ -4,7 +4,15 @@ import re
 import sys
 from pathlib import Path
 from ..foundation.core import (FACTS, FOCUS_VIEW, INTENT_VIEW, KNOWLEDGE, L, LEDGER_VIEWS, MEMORY_DIR, view_head, OLD_BOOK_PATHS, OLD_PACKS, OLD_ROOT_PATHS, OPEN_STATES, PACK_DIR, PROMISES, PROMISE_TYPES, SIGNING_POINTS, current_chapter, ledger, load, next_seq, read_json)
-from .ledgers import focus_core, history_problem, promise_overdue, promise_summary, reader_now_lines
+from .ledgers import (
+    focus_core,
+    history_problem,
+    promise_needs_verify,
+    promise_overdue,
+    promise_plan_state,
+    promise_summary,
+    reader_now_lines,
+)
 from ..assets.learning import pref_file, pref_load
 from ..assets.memory import memory_roles, memory_view
 
@@ -68,23 +76,36 @@ def ledger_view(book_dir: Path, d: dict, kind: str) -> str:
         items, cur = ledger(book_dir, PROMISES)["items"], current_chapter(d)
         s = promise_summary(book_dir, d)
         has_v5 = any(p.get("line") or p.get("surface_cover") for p in items)
+        def _state_cell(p):
+            st = p["status"]
+            if promise_needs_verify(p):
+                st += " [待核]"
+            elif promise_plan_state(p) == "planned":
+                st += " [待埋]"
+            elif promise_overdue(p, cur):
+                st += "（逾期）"
+            return st
+
         row = lambda p: (f"| {p['id']} | {p['type']}{('·' + p['line']) if p.get('line') else ''} | "
                          + (f"{p['content']}（伪装：{p['surface_cover']}）" if has_v5 and p.get("surface_cover") else p["content"])
-                         + f" | {p.get('strength')} | {p.get('created_ch')} | "
+                         + f" | {p.get('strength')} | {p.get('created_ch') if p.get('created_ch') is not None else '—'} | "
                          + (f"{p['window'][0]}–{p['window'][1]}" if p.get("window") else (p.get("deadline") or "—"))
-                         + f" | {p['status']}{'（逾期）' if promise_overdue(p, cur) else ''} |")
+                         + f" | {_state_cell(p)} |")
         head = ["| 编号 | 类型 | 内容 | 强度 | 建立 | 兑现窗口／最晚 | 状态 |", "|---|---|---|---|---|---|---|"]
         order = {t: i for i, t in enumerate(PROMISE_TYPES)}
-        open_ = sorted((p for p in items if p.get("status") in OPEN_STATES),
+        open_ = sorted((p for p in items if p.get("status") in OPEN_STATES and not promise_needs_verify(p)),
                        key=lambda p: (order.get(p["type"], 99), -(p.get("strength") or 0)))
+        verify_ = [p for p in items if promise_needs_verify(p)]
         lines = ["# 承诺台账", "", view_head("`06-台账/承诺台账.json`", "promise add/touch/resolve/reschedule/drop"), "",
                  f"开放 {s['open']}、已兑现 {s['resolved']}、作废 {s['dropped']}、逾期 {s['overdue']}；"
                  f"期权 {s['options']}、母题 {s['motifs']}、暂定决策 {s['pending_decisions']}", "",
                  "## 开放中", ""] + (head + [row(p) for p in open_] if open_ else ["（无）"])
+        if verify_:
+            lines += ["", "## 待核伏笔（保留原值，已按未公开隔离）", ""] + head + [row(p) for p in verify_]
         for title, t in (("名场面清单", "名场面"), ("核心意象（母题）", "母题")):
             ps = [p for p in items if p.get("type") == t]
             lines += ["", f"## {title}", ""] + (head + [row(p) for p in ps] if ps else ["（无）"])
-        closed = [p for p in items if p.get("status") not in OPEN_STATES]
+        closed = [p for p in items if p.get("status") not in OPEN_STATES and not promise_needs_verify(p)]
         lines += ["", "## 已兑现与作废", ""] + (head + [row(p) for p in closed] if closed else ["（无）"])
     elif kind == "know":
         items = ledger(book_dir, KNOWLEDGE)["items"]

@@ -4,7 +4,19 @@ import re
 import sys
 from pathlib import Path
 from ..foundation.core import (BRIEF_DIR, HANDOFF_CFG, OPEN_STATES, ROLES, TECH_CFG, TRACK_PLAYBOOK, WRITER_GUARD, as_int, book_root, chars, current_chapter, ENTRY, ERAS, FACTS, KNOW_DIR, L, MATERIAL_HINT, PACK_BUDGET, PACK_DIR, PROMISES, SCENE_BATCH, SCENE_DIR, SCENE_KEY_REQUIRED, SCENE_REQUIRED, SEEDS, SNAPSHOT_DIR, STYLE_ANCHOR, WRITER_SEEDS, chapter_file, die, ensure_m3_fields, find_ch, han_words, knowledge_path, ledger, length_band, load, next_seq, normalize_domain, now, open_unit, plain, read_json, save, scene_path, section, sha16, unit_for_chapter)
-from .ledgers import dark_line_cooling, dropped_ch, focus_core, is_dropped, is_paid, paid_ch, reader_now_lines
+from .ledgers import (
+    dark_line_cooling,
+    dropped_ch,
+    focus_core,
+    is_dropped,
+    is_paid,
+    is_promise_planted,
+    is_unverified_resolve,
+    paid_ch,
+    promise_needs_verify,
+    promise_plan_state,
+    reader_now_lines,
+)
 from ..assets.materials import material_cards, material_refs
 from ..assets.memory import handoff_slice, memory_slice
 from ..foundation.core import writer_input_problems
@@ -344,8 +356,11 @@ def revealing_ids(card: str, items=None, seq: int = None) -> set:
         p = by_id.get(pid)
         if not p or is_dropped(p):
             continue
+        if promise_needs_verify(p) or promise_plan_state(p) == "planned":
+            continue
         if seq is not None:
-            if (as_int(p.get("created_ch")) or 0) > seq:
+            created = as_int(p.get("created_ch"))
+            if created is None or created > seq:
                 continue
             if paid_ch(p) is not None and paid_ch(p) != seq:
                 continue
@@ -364,7 +379,11 @@ def reveal_problems(book_dir: Path, seq: int, blocks: list, full_text: str) -> l
                 problems.append(f"场景 {i} 伏笔回收引用的承诺不存在: {pid}（promise list 查编号）")
             elif is_dropped(p):
                 problems.append(f"场景 {i} 伏笔回收引用了已作废承诺: {pid}（作废承诺只写公开补偿，禁揭晓里层真相）")
-            elif (as_int(p.get("created_ch")) or 0) > seq:
+            elif promise_needs_verify(p):
+                problems.append(f"场景 {i} 伏笔回收编号 {pid} 处于待核状态，请先通过 promise verify 核定埋设/回收章")
+            elif promise_plan_state(p) == "planned":
+                problems.append(f"场景 {i} 伏笔回收编号 {pid} 尚未在正文埋设（plan_state=planned），不能提前回收")
+            elif as_int(p.get("created_ch")) is None or as_int(p.get("created_ch")) > seq:
                 problems.append(f"场景 {i} 伏笔回收编号 {pid} 在第 {p.get('created_ch')} 章才建立，不能提前回收")
             elif paid_ch(p) is not None and paid_ch(p) != seq:
                 problems.append(f"场景 {i} 伏笔回收编号 {pid} 已在第 {paid_ch(p)} 章兑现，不能重复回收")
@@ -377,7 +396,7 @@ def reveal_problems(book_dir: Path, seq: int, blocks: list, full_text: str) -> l
 
 
 def truth_leaks(book_dir: Path, seq: int, text: str, allowed_ids: set = None) -> list:
-    """铁律 9 延伸：未在本章揭晓（含已作废或晚于本章才兑现）的伏笔，里层真相禁止混入写手包，防止剧透式笔法。"""
+    """铁律 9 延伸：未在本章揭晓（含已作废、待埋设、待核/缺回收实证或晚于本章才兑现）的伏笔，里层真相禁止混入写手包，防止剧透式笔法。"""
     allowed = allowed_ids or set()
     items = ledger(book_dir, PROMISES)["items"]
     leaks = []
@@ -389,10 +408,14 @@ def truth_leaks(book_dir: Path, seq: int, text: str, allowed_ids: set = None) ->
             if truth in text:
                 leaks.append(f"已作废伏笔未揭晓真相（{p['id']}）：{truth}")
             continue
+        if promise_needs_verify(p) or promise_plan_state(p) == "planned":
+            if truth in text:
+                leaks.append(f"未核实或未埋设伏笔真相（{p['id']}）")
+            continue
         pch = paid_ch(p)
-        created = as_int(p.get("created_ch")) or 0
+        created = as_int(p.get("created_ch"))
         revealed_by_seq = (pch is not None and pch <= seq) or (
-            p["id"] in allowed and created <= seq and (pch is None or pch == seq)
+            p["id"] in allowed and created is not None and created <= seq and (pch is None or pch == seq)
         )
         if not revealed_by_seq and truth in text:
             leaks.append(f"未揭晓伏笔真相（{p['id']}）：{truth}")
@@ -513,15 +536,21 @@ def cmd_pack(a):
             if (dropped_ch(p) == a.seq or p["id"] in card) and p.get("compensation"):
                 out.append(f"- 承诺作废补偿交代（仅写公开替代交代，切勿透露作废前的原里层设定）：{p['compensation']}")
             continue
+        # Fail-closed: planned / unknown / anchor-missing / unverified-resolve never inject truth or surface cover
+        if promise_needs_verify(p) or promise_plan_state(p) == "planned":
+            continue
+        created = as_int(p.get("created_ch"))
+        if created is None or created > a.seq:
+            continue
         pch = paid_ch(p)
         revealing_here = (pch == a.seq) or (p["id"] in rev_ids)
-        touched_here = (p.get("created_ch") == a.seq
+        touched_here = (created == a.seq
                         or any(e.get("ch") == a.seq for e in p.get("progress", []))
                         or p["id"] in card)
         unrevealed_at_seq = p.get("status") in OPEN_STATES or ((pch or 0) > a.seq)
         if revealing_here and p.get("true_meaning"):
             rev_ids.add(p["id"])
-            out.append(f"- 伏笔回收揭晓：{p['true_meaning']}（呼应第{p.get('created_ch')}章埋下的明面细节「{p.get('surface_cover') or p.get('content')}」）")
+            out.append(f"- 伏笔回收揭晓：{p['true_meaning']}（呼应第{created}章埋下的明面细节「{p.get('surface_cover') or p.get('content')}」）")
         elif touched_here and p.get("surface_cover") and unrevealed_at_seq and not revealing_here:
             out.append(f"- 明面细节埋设（当作寻常明线事物自然写出，切勿暗示深意）：{p['surface_cover']}")
     facts = read_json(book_dir / FACTS, {"facts": {}}).get("facts", {})

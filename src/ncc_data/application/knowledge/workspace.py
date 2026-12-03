@@ -281,7 +281,25 @@ class WorkspaceMixin:
                 files[MASTER_OUTLINE_PATH] = (outline_body + "\n").encode("utf-8")
 
         if PROMISES_PATH in files or foreshadows:
-            project_foreshadows_to_promises(files, foreshadows, scope.config, len(ordered) or 1)
+            chapter_orders = {
+                ch["id"]: ch.get("book_order", idx) for idx, ch in enumerate(ordered, 1)
+            }
+            written_chapter_ids = {
+                ch["id"] for ch in ordered if (ch.get("text") or "").strip()
+            }
+            written_orders = [
+                chapter_orders[cid] for cid in written_chapter_ids if cid in chapter_orders
+            ]
+            max_written = max(written_orders) if written_orders else 0
+            project_foreshadows_to_promises(
+                files,
+                foreshadows,
+                scope.config,
+                len(ordered) or 0,
+                chapter_orders=chapter_orders,
+                written_chapter_ids=written_chapter_ids,
+                max_written_chapter=max_written,
+            )
 
         return {
             "format": "ncc.workspace/1",
@@ -363,13 +381,7 @@ class WorkspaceMixin:
                     )
                 continue
             # If the submitted bytes match the current workspace_snapshot, skip redundant legacy-file churn
-            if path not in changed_paths and (
-                previous is None
-                or (
-                    not previous.get("deleted")
-                    and (previous.get("data") or {}).get("content_hash") == digest(raw)
-                )
-            ):
+            if path not in changed_paths:
                 continue
             try:
                 content = raw.decode("utf-8")
@@ -642,12 +654,64 @@ class WorkspaceMixin:
                         out_op["reactivate"] = bool(old_out.get("deleted"))
                     operations.append(out_op)
 
+        # Build post-commit chapter order & written-prose map so promise evidence reflects current batch
+        post_entities = {
+            e["id"]: {
+                "id": e["id"],
+                "kind": e["kind"],
+                "data": dict(e.get("data") or {}),
+                "text": e.get("text") or "",
+                "deleted": bool(e.get("deleted")),
+            }
+            for e in all_existing
+            if e["kind"] in {"volume", "卷", "chapter", "章节"}
+        }
+        for op in operations:
+            eid_op = op.get("entity_id")
+            if not eid_op:
+                continue
+            action_op = op.get("op")
+            if action_op == "retire":
+                if eid_op in post_entities:
+                    post_entities[eid_op]["deleted"] = True
+            elif action_op in {"create", "update"}:
+                kind_op = op.get("kind") or (post_entities[eid_op]["kind"] if eid_op in post_entities else "")
+                if kind_op in {"volume", "卷", "chapter", "章节"}:
+                    prev_e = post_entities.get(eid_op) or {"id": eid_op, "kind": kind_op, "data": {}, "text": ""}
+                    merged_data = {**prev_e["data"], **(op.get("data") or {})}
+                    for uk in op.get("unset") or []:
+                        merged_data.pop(uk, None)
+                    post_entities[eid_op] = {
+                        "id": eid_op,
+                        "kind": kind_op,
+                        "data": merged_data,
+                        "text": op["text"] if "text" in op else prev_e["text"],
+                        "deleted": False if (action_op == "create" or op.get("reactivate")) else prev_e.get("deleted", False),
+                    }
+        post_volumes = [
+            e for e in post_entities.values() if not e["deleted"] and e["kind"] in {"volume", "卷"}
+        ]
+        post_chapters = [
+            e for e in post_entities.values() if not e["deleted"] and e["kind"] in {"chapter", "章节"}
+        ]
+        post_ordered = ordered_book_chapters(post_volumes, post_chapters)
+        post_chapter_orders = {c["id"]: c["book_order"] for c in post_ordered}
+        post_seq_to_chapter_id = {c["book_order"]: c["id"] for c in post_ordered}
+        post_written_chapter_ids = {c["id"] for c in post_ordered if (c.get("text") or "").strip()}
+        post_written_seqs = {
+            post_chapter_orders[cid] for cid in post_written_chapter_ids if cid in post_chapter_orders
+        }
+
         promise_ops, typed_foreshadows = collect_promise_operations(
             scope_id=scope.id,
             raw_files=raw_files,
             changed_paths=changed_paths,
             existing_by_id=existing_by_id,
             promise_mapping=promise_mapping,
+            chapter_orders=post_chapter_orders,
+            written_chapter_ids=post_written_chapter_ids,
+            written_seqs=post_written_seqs,
+            seq_to_chapter_id=post_seq_to_chapter_id,
         )
         operations.extend(promise_ops)
 

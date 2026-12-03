@@ -25,7 +25,7 @@ def _clear_codemirror(page):
 
 def _seed_job_state(conn, job_id: str, state: str, result: dict, progress: dict | None = None):
     conn.execute(
-        "UPDATE ncc_job SET state = %s, result = %s::jsonb, progress = %s::jsonb WHERE id = %s",
+        "UPDATE ncc_job SET state = %s, result = COALESCE(result, '{}'::jsonb) || %s::jsonb, progress = %s::jsonb WHERE id = %s",
         (state, json.dumps(result, ensure_ascii=False), json.dumps(progress or {}, ensure_ascii=False), job_id),
     )
 
@@ -178,6 +178,11 @@ def main(runtime):
         page.get_by_label("目标字数", exact=True).fill("3200")
         page.get_by_role("switch", name="关键章").click()
         cockpit = page.get_by_role("complementary", name="出品人工作舱")
+        expect(cockpit.get_by_role("button", name=re.compile(r"^续\s*写$"))).to_be_visible()
+        expect(cockpit.get_by_role("button", name=re.compile(r"^审\s*稿$"))).to_be_visible()
+        expect(cockpit.get_by_role("button", name="改选段", exact=True)).to_be_visible()
+        expect(cockpit.get_by_label("评分方案", exact=True)).not_to_be_visible()
+        cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
         cockpit.get_by_label("评分方案", exact=True).click()
         page.locator(".ant-select-item-option").filter(has_text="修改与更新").first.click()
         # Immediately after changing scheme, status must NOT claim everything is saved yet
@@ -231,6 +236,8 @@ def main(runtime):
         expect(page.locator(".writing-card .cm-content")).to_contain_text("风雪压低了寒鸦渡的芦苇")
         expect(page.get_by_label("章尾追读钩", exact=True)).to_have_value("铁牌背面的师门暗记在火光下渗出红锈")
         cockpit = page.get_by_role("complementary", name="出品人工作舱")
+        if not cockpit.get_by_label("评分方案", exact=True).is_visible():
+            cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
         cockpit.get_by_label("评分方案", exact=True).click()
         page.locator(".ant-select-item-option").filter(has_text="正文章节").first.click()
         page.get_by_role("button", name="保存修订").click()
@@ -338,12 +345,89 @@ def main(runtime):
         cockpit.get_by_role("button", name="挂载给 AI").first.click()
 
         cockpit.get_by_role("tab", name="AI 协同").click()
+        if not cockpit.get_by_role("button", name="单推细纲", exact=True).is_visible():
+            cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
         cockpit.get_by_role("button", name="单推细纲", exact=True).click()
         cockpit.get_by_label("创作目标", exact=True).fill("推演第二章旧铁牌引出的伏击冲突节拍。")
         cockpit.get_by_label("出品人方向指引", exact=True).fill("保持冷峻克制叙事，不要提前暴露幕后主使。")
         cockpit.get_by_role("button", name="开始处理", exact=True).click()
         expect(page.get_by_text("已进入自动创作流程", exact=True)).to_be_visible()
         page.screenshot(path=str(args.output / "studio-work.png"), full_page=True)
+
+        # Daily 3-button switching & advanced delegation visibility/cancel acceptance:
+        # Create a real synthetic author_trial delegation on ch2_id so 成果采用方式 appears in advanced area
+        user_client.post(
+            f"/api/v1/scopes/{sid}/delegations",
+            headers={**u_headers, "idempotency-key": str(uuid4())},
+            json={
+                "target_ids": [ch2_id],
+                "schemes": ["P1", "P5"],
+                "hours": 24,
+                "count": 3,
+                "mode": "author_trial",
+                "note": "合成试运行验收",
+            },
+        ).raise_for_status()
+        page.reload()
+        expect(page.get_by_label("稿件名称", exact=True)).to_have_value("第二章 · 旧铁牌")
+        cockpit = page.get_by_role("complementary", name="出品人工作舱")
+        cockpit.get_by_role("tab", name="AI 协同").click()
+
+        # (1) From advanced 「按细纲起草」(stages=["write"]), select prose span and click daily 「改选段」:
+        # must ALWAYS reset stages to ["revise", "judge"] (never keep ["write"]) with real selection offsets!
+        cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
+        cockpit.get_by_role("button", name="按细纲起草", exact=True).click()
+        cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
+        editor_cm = page.locator(".writing-card .cm-content")
+        editor_cm.click()
+        page.keyboard.press("Meta+a")
+        cockpit.get_by_role("button", name="改选段", exact=True).click()
+        cockpit.get_by_label("创作目标", exact=True).fill("把选中段落的悬念节奏改得更紧凑。")
+        with page.expect_request(
+            lambda req: req.method == "POST" and req.url.endswith(f"/api/v1/scopes/{sid}/creation-tasks")
+        ) as req_sel:
+            cockpit.get_by_role("button", name="开始处理", exact=True).click()
+        sel_body = req_sel.value.post_data_json
+        assert sel_body["stages"] == ["revise", "judge"], sel_body
+        assert sel_body["selection_start"] == 0 and sel_body["selection_end"] > 0, sel_body
+        assert sel_body["delegation_id"] is None, sel_body
+
+        # (2) Daily 「审稿」 clears selection_only, allows empty objective, and submits stages=["judge"]
+        cockpit.get_by_role("tab", name="AI 协同").click()
+        cockpit.get_by_role("button", name=re.compile(r"^审\s*稿$")).click()
+        cockpit.get_by_label("创作目标", exact=True).fill("")
+        with page.expect_request(
+            lambda req: req.method == "POST" and req.url.endswith(f"/api/v1/scopes/{sid}/creation-tasks")
+        ) as req_judge:
+            cockpit.get_by_role("button", name="开始处理", exact=True).click()
+        judge_body = req_judge.value.post_data_json
+        assert judge_body["stages"] == ["judge"], judge_body
+        assert judge_body["selection_start"] is None and judge_body["selection_end"] is None, judge_body
+        assert judge_body["delegation_id"] is None, judge_body
+
+        # (3) Enable automatic delegation in advanced, collapse advanced, click daily 「续写」:
+        # active delegation indicator stays visible, author opens advanced to inspect & cancel it, then submits 「续写」!
+        cockpit.get_by_role("tab", name="AI 协同").click()
+        cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
+        cockpit.get_by_label("成果采用方式", exact=True).click()
+        page.locator(".ant-select-item-option").filter(has_text="自动定稿试运行").first.click()
+        cockpit.get_by_role("button", name=re.compile(r"^工序与评分（高级）")).click()
+        cockpit.get_by_role("button", name=re.compile(r"^续\s*写$")).click()
+        expect(cockpit.get_by_text("自动定稿生效中", exact=True)).to_be_visible()
+        cockpit.get_by_role("button", name="在高级区查看/取消", exact=True).click()
+        expect(cockpit.get_by_label("成果采用方式", exact=True)).to_be_visible()
+        cockpit.get_by_label("成果采用方式", exact=True).click()
+        page.locator(".ant-select-item-option").filter(has_text="完成后由我审核采用").first.click()
+        expect(cockpit.get_by_text("自动定稿生效中", exact=True)).not_to_be_visible()
+        cockpit.get_by_label("创作目标", exact=True).fill("续写第二章渡口风雪推进主线。")
+        with page.expect_request(
+            lambda req: req.method == "POST" and req.url.endswith(f"/api/v1/scopes/{sid}/creation-tasks")
+        ) as req_cont:
+            cockpit.get_by_role("button", name="开始处理", exact=True).click()
+        cont_body = req_cont.value.post_data_json
+        assert "stages" not in cont_body, cont_body
+        assert cont_body["selection_start"] is None and cont_body["selection_end"] is None, cont_body
+        assert cont_body["delegation_id"] is None, cont_body
 
         # 6. /blueprint & U03 acceptance: Outline create, slice switch retention, leave guard, return retention, concurrent conflict dual-version handling
         nav.get_by_role("button", name="大纲与暗线", exact=True).click()
@@ -845,6 +929,7 @@ def main(runtime):
                 "U02 new-chapter & chapter-switch shared leave guard + isolated draft keys & save targets (read-back verified)",
                 "U03 blueprint slice draft retention, shell leave guard, frozen baseline & concurrent conflict dual-version recovery",
                 "creative page chapter concurrent conflict dual-version alert & rebase save",
+                "daily 3-button switching (改选段 from advanced write -> revise/judge + selection offsets, 审稿, 续写) & advanced delegation inspect/cancel",
                 "R09 inbox -> /work & /admin/jobs exact chapter/task/candidate targeting, same-chapter dual tasks, candidate switch & return",
                 "R11 blueprint in-memory draft bound to login session & destroyed on permission revocation and logout",
                 "responsive viewports 1440/1280/768/390",

@@ -774,14 +774,19 @@ async def test_d04_a01_a02_a06_a10_pipeline_gates_revocation_volumes_and_plan_ad
         revoked_src = next(s for s in revoked_view["result"]["packet"]["sources"] if s.get("scope_id") == shared_scope)
         assert revoked_src["redacted"] is True
         assert revoked_src["revision"] and revoked_src["content_hash"]
-        # Resume continuation on cached packet after revocation -> model call must clip revoked source!
+        # Resume continuation on cached packet after revocation -> Slice 1b suspends fail-closed with 409 source_revoked!
         raw_row.state = "queued"
         raw_row.progress = {**raw_row.progress, "stage": "write"}
 
     provider.calls.clear()
     assert await worker.run_job(d04_job_id) is True
-    assert len(provider.calls) == 1
-    assert "绝密跨范围参考原文XYZ987" not in str(provider.calls[0][1])
+    assert len(provider.calls) == 0
+    async with factory() as db, db.begin():
+        author_svc = Service(db, await db.get(User, ids[0]))
+        suspended = await author_svc.job(target_book, d04_job_id)
+        assert suspended.state == "waiting"
+        assert suspended.result["error"]["code"] == "source_revoked"
+        assert ref_eid in (suspended.result.get("clipped_source_ids") or [])
 
     # 2. A01 + A02: plan+revise & judge_plan+revise+judge execute every stage, attach P5 + second judge, reject delegation+stages
     class DualJudgeProvider(StudioFixtureProvider):

@@ -336,6 +336,125 @@ class DevWorkflowTest(unittest.TestCase):
         self.save()
         self.assertEqual(self.call('check'), 1)
 
+    def test_historical_d5_review_and_scoped_evidence_preserve_original_fingerprint(self):
+        self.write('scripts/cli_only.py', 'print("cli")\n')
+        self.data['scope'].append('scripts/cli_only.py')
+        self.data['required'] = ['unit', 'cli', 'review']
+        self.save()
+        fp1 = self.freeze()
+        cli_rep = self.write('docs/evidence/T1/cli-r1.log', 'cli ok\n')
+        d5_r1 = self.write('docs/evidence/T1/d5-r1.md', 'd5 failed on product.py\n')
+        cli_rel = cli_rep.relative_to(self.root).as_posix()
+        d5_r1_rel = d5_r1.relative_to(self.root).as_posix()
+        self.data['evidence_paths'] = [cli_rel, d5_r1_rel]
+        self.data['evidence'] = [
+            {
+                'id': 'cli-r1',
+                'kind': 'cli',
+                'candidate': fp1,
+                'scope_paths': ['scripts/cli_only.py'],
+                'status': 'passed',
+                'command': 'run cli',
+                'exit_code': 0,
+                'summary': 'cli passed on fp1',
+                'environment': 'fixture',
+                'coverage': 'scripts/cli_only.py',
+                'report': cli_rel,
+                'report_sha256': dev.digest(cli_rep.read_bytes()),
+            },
+            {
+                'id': 'd5-r1',
+                'kind': 'review',
+                'candidate': fp1,
+                'status': 'failed',
+                'command': 'independent review r1',
+                'exit_code': None,
+                'summary': 'blocked on product.py',
+                'environment': 'fixture',
+                'coverage': 'all',
+                'report': d5_r1_rel,
+                'report_sha256': dev.digest(d5_r1.read_bytes()),
+            },
+        ]
+        self.save()
+
+        # Localized rework touches ONLY `scripts/product.py`, leaving `scripts/cli_only.py` untouched
+        self.write('scripts/product.py', 'print("reworked")\n')
+        fp2 = self.freeze()
+        self.assertNotEqual(fp1, fp2)
+        self.assertIn(fp1, self.data.get('prior_candidates', {}))
+        # Ordinary check succeeds while preserving historical d5-r1@fp1 and scoped cli-r1@fp1
+        self.assertEqual(self.call('check'), 0)
+        # Delivery still fails until `unit` and final `review` pass on fp2
+        self.assertEqual(self.call('check', '--delivery'), 1)
+
+        unit_rep = self.write('docs/evidence/T1/unit-r2.log', 'unit ok\n')
+        d5_r2 = self.write('docs/evidence/T1/d5-r2.md', 'd5 accepted fp2\n')
+        unit_rel = unit_rep.relative_to(self.root).as_posix()
+        d5_r2_rel = d5_r2.relative_to(self.root).as_posix()
+        self.data['evidence_paths'].extend([unit_rel, d5_r2_rel])
+        self.data['evidence'].extend([
+            {
+                'id': 'unit-r2',
+                'kind': 'unit',
+                'candidate': fp2,
+                'status': 'passed',
+                'command': 'run unit',
+                'exit_code': 0,
+                'summary': 'unit passed on fp2',
+                'environment': 'fixture',
+                'coverage': 'scripts/product.py',
+                'report': unit_rel,
+                'report_sha256': dev.digest(unit_rep.read_bytes()),
+            },
+            {
+                'id': 'd5-r2',
+                'kind': 'review',
+                'candidate': fp2,
+                'status': 'passed',
+                'command': 'independent review r2',
+                'exit_code': None,
+                'summary': 'accepted fp2',
+                'environment': 'fixture',
+                'coverage': 'all',
+                'report': d5_r2_rel,
+                'report_sha256': dev.digest(d5_r2.read_bytes()),
+            },
+        ])
+        self.data['delivery']['local'] = 'accepted'
+        self.save()
+        # Delivery passes with untouched scoped `cli-r1@fp1` + preserved `d5-r1@fp1` + fresh `unit-r2`/`d5-r2`!
+        self.assertEqual(self.call('check', '--delivery'), 0)
+
+        # Incomplete prior manifest (dropping 1 file) or mismatched fingerprint MUST be rejected and NEVER count as scoped
+        saved_prior = self.data['prior_candidates'][fp1]
+        truncated_files = [f for f in saved_prior['files'] if f['path'] != 'scripts/product.py']
+        self.data['prior_candidates'][fp1] = {'base_commit': saved_prior['base_commit'], 'files': truncated_files}
+        self.assertEqual(dev._evidence_freshness(self.data, self.data['evidence'][0]), 'historical')
+        self.save()
+        self.assertEqual(self.call('check'), 1)
+        self.assertEqual(self.call('check', '--delivery'), 1)
+
+        # Wrong fingerprint key bound to valid file list MUST also be rejected
+        wrong_fp = '0' * 64
+        self.data['prior_candidates'] = {wrong_fp: saved_prior}
+        self.save()
+        self.assertEqual(self.call('check'), 1)
+        self.assertEqual(self.call('check', '--delivery'), 1)
+
+        # Restore valid prior manifest -> delivery passes again
+        self.data['prior_candidates'] = {fp1: saved_prior}
+        self.save()
+        self.assertEqual(self.call('check', '--delivery'), 0)
+
+        # If `scripts/cli_only.py` DOES change later, scoped `cli-r1@fp1` is immediately invalidated!
+        self.write('scripts/cli_only.py', 'print("cli changed")\n')
+        fp3 = self.freeze()
+        self.data['evidence'][-2]['candidate'] = fp3
+        self.data['evidence'][-1]['candidate'] = fp3
+        self.save()
+        self.assertEqual(self.call('check', '--delivery'), 1)
+
 
 class EntryRegistryTest(unittest.TestCase):
     def setUp(self):

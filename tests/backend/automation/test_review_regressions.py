@@ -165,6 +165,7 @@ async def test_failed_model_outputs_still_consume_budget(store):
 
 async def test_long_novel_packet_uses_latest_prior_chapters(store):
     factory, ids = store
+    assert not hasattr(Worker, "packet")
     async with factory() as db, db.begin():
         svc = Service(db, await db.get(User, ids[0]))
         sid = (await svc.create_scope(ScopeInput(name="长篇上下文")))["id"]
@@ -178,9 +179,32 @@ async def test_long_novel_packet_uses_latest_prior_chapters(store):
         )
         job = await create_task(svc, sid, CreationInput(objective="续写"))
         row = await svc.job(sid, job["id"])
-        packet = await Worker(factory, Settings(database_url="unused")).packet(svc, row)
-        assert packet["next_position"] == 106
-        assert [x["name"] for x in packet["sources"]] == ["103", "104", "105"]
+        frozen = row.result["frozen_inputs"]
+        assert frozen["prompt_meta"]["next_position"] == 106
+        assert len(frozen["preceding_chapters"]) == 3
+
+        from ncc_data.application.security import authorize
+        from ncc_data.creation.worker_stages import _scope_volumes_and_chapters
+
+        scope, _ = await authorize(db, svc.actor, sid, "edit")
+        _, ordered_chapters = await _scope_volumes_and_chapters(svc, scope)
+        worker = Worker(factory, Settings(database_url="unused"))
+        book_orders, written_ids, _, _ = await worker._load_scope_isolation_context(
+            svc, scope, ordered_chapters, cutoff_order=106, target_kind="chapter"
+        )
+        model_sources, clipped, _ = await worker._materialize_stage_sources(
+            svc,
+            scope,
+            row,
+            frozen,
+            stage="write",
+            target_kind="chapter",
+            cutoff_order=106,
+            book_orders=book_orders,
+            written_chapter_ids=written_ids,
+        )
+        assert clipped == []
+        assert [x["name"] for x in model_sources] == ["103", "104", "105"]
 
 
 async def test_four_successful_import_batches_are_not_retry_exhaustion(store):

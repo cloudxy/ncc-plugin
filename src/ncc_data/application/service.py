@@ -467,7 +467,7 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
         return {"items": found, "coverage": "bounded", "scanned": min(offset + 200, 2000)}
 
     async def job(self, scope_id, job_id, action="read", lock=False):
-        _, actions = await authorize(self.db, self.actor, scope_id, action, lock=lock)
+        scope, actions = await authorize(self.db, self.actor, scope_id, action, lock=lock)
         row = await self.db.get(Job, job_id)
         require(row is not None and row.scope_id == scope_id, "not_found", "任务不存在", 404)
         require(
@@ -479,29 +479,38 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
         require(
             not row.payload.get("requires_secret") or "secret" in actions, "not_found", "任务不可访问", 404
         )
+        if row.kind == "creation":
+            from ncc_data.creation.worker_stages import audit_creation_job
+
+            audit = await audit_creation_job(self, scope, actions, row, check_drift=False)
+            require(not audit["same_scope_secret_denied"], "not_found", "任务不可访问", 404)
         return row
 
     def job_json(self, row, details=True):
         result = copy.deepcopy(row.result) if details and isinstance(row.result, dict) else {}
         packet = result.get("packet")
-        if isinstance(packet, dict) and isinstance(packet.get("sources"), list):
-            sanitized = []
-            for item in packet["sources"]:
-                if isinstance(item, dict) and item.get("scope_id") and item.get("scope_id") != row.scope_id:
-                    sanitized.append(
-                        {
-                            "id": item.get("id"),
-                            "scope_id": item.get("scope_id"),
-                            "revision": item.get("revision"),
-                            "version": item.get("version"),
-                            "content_hash": item.get("content_hash"),
-                            "readonly": True,
-                            "redacted": True,
-                        }
-                    )
-                else:
-                    sanitized.append(item)
-            packet["sources"] = sanitized
+        if isinstance(packet, dict):
+            # Never expose plaintext `current` from legacy packets in raw job JSON
+            packet.pop("current", None)
+            packet.pop("current_data", None)
+            if isinstance(packet.get("sources"), list):
+                sanitized = []
+                for item in packet["sources"]:
+                    if isinstance(item, dict) and item.get("scope_id") and item.get("scope_id") != row.scope_id:
+                        sanitized.append(
+                            {
+                                "id": item.get("id"),
+                                "scope_id": item.get("scope_id"),
+                                "revision": item.get("revision"),
+                                "version": item.get("version"),
+                                "content_hash": item.get("content_hash"),
+                                "readonly": True,
+                                "redacted": True,
+                            }
+                        )
+                    else:
+                        sanitized.append(item)
+                packet["sources"] = sanitized
         return jsonable(
             {
                 "id": row.id,
@@ -518,59 +527,71 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
         )
 
     async def serialize_job(self, row, details=True):
+        if row.kind == "creation":
+            from ncc_data.creation.isolation import (
+                minimal_legacy_unverified_job,
+                redact_derived_job_result,
+            )
+            from ncc_data.creation.worker_stages import audit_creation_job, read_cross_scope_entity
+
+            scope, actions = await authorize(self.db, self.actor, row.scope_id)
+            audit = await audit_creation_job(self, scope, actions, row, check_drift=False)
+            require(not audit["same_scope_secret_denied"], "not_found", "任务不可访问", 404)
+            if audit["legacy_unverified"]:
+                return jsonable(minimal_legacy_unverified_job(row))
+
+            data = self.job_json(row, details=details)
+            if not details:
+                return data
+            raw_sources = ((row.result or {}).get("packet") or {}).get("sources")
+            if isinstance(raw_sources, list):
+                projected = []
+                for item in raw_sources:
+                    if not (isinstance(item, dict) and item.get("scope_id") and item.get("scope_id") != row.scope_id):
+                        projected.append(jsonable(item))
+                        continue
+                    ref_entry = {
+                        "id": item.get("id"),
+                        "scope_id": item.get("scope_id"),
+                        "revision": item.get("revision"),
+                        "version": item.get("version"),
+                        "content_hash": item.get("content_hash"),
+                        "readonly": True,
+                    }
+                    try:
+                        obj = await read_cross_scope_entity(
+                            self,
+                            row.payload or {},
+                            item["scope_id"],
+                            item["id"],
+                            revision_id=item.get("revision"),
+                        )
+                        projected.append(
+                            jsonable(
+                                {
+                                    **ref_entry,
+                                    "name": obj.get("name") or "",
+                                    "kind": obj.get("kind") or "",
+                                    "data": obj.get("data") or {},
+                                    "text": (obj.get("text") or "")[:16000],
+                                    "redacted": False,
+                                }
+                            )
+                        )
+                    except DomainError:
+                        projected.append({**ref_entry, "redacted": True})
+                data["result"]["packet"]["sources"] = projected
+            if audit["has_cross_scope_revocation"]:
+                data["result"] = jsonable(
+                    redact_derived_job_result(
+                        data["result"], clipped_source_ids=audit["revoked_commons_ids"]
+                    )
+                )
+            return data
+
         data = self.job_json(row, details=details)
         if not details:
             return data
-        raw_sources = ((row.result or {}).get("packet") or {}).get("sources")
-        if not isinstance(raw_sources, list):
-            return data
-        projected = []
-        for item in raw_sources:
-            if not (isinstance(item, dict) and item.get("scope_id") and item.get("scope_id") != row.scope_id):
-                projected.append(jsonable(item))
-                continue
-            ref_entry = {
-                "id": item.get("id"),
-                "scope_id": item.get("scope_id"),
-                "revision": item.get("revision"),
-                "version": item.get("version"),
-                "content_hash": item.get("content_hash"),
-                "readonly": True,
-            }
-            if hasattr(self.actor, "_access_scope") and self.actor._access_scope != item.get("scope_id"):
-                projected.append({**ref_entry, "redacted": True})
-                continue
-            viewer = copy.copy(self.actor)
-            for attr in ("_access_scope", "_access_actions"):
-                if hasattr(viewer, attr):
-                    delattr(viewer, attr)
-            reader_svc = Service(self.db, viewer)
-            try:
-                if item.get("revision"):
-                    obj = await reader_svc.revision(item["scope_id"], item["id"], item["revision"])
-                    if obj.get("deleted"):
-                        raise DomainError("not_found", "对象已停用", 404)
-                    # Enforce live entity/field secret visibility for non-deleted check as well
-                    live = await reader_svc.entity(item["scope_id"], item["id"])
-                    if live.get("deleted"):
-                        raise DomainError("not_found", "对象已停用", 404)
-                else:
-                    obj = await reader_svc.entity(item["scope_id"], item["id"])
-                projected.append(
-                    jsonable(
-                        {
-                            **ref_entry,
-                            "name": obj.get("name") or "",
-                            "kind": obj.get("kind") or "",
-                            "data": obj.get("data") or {},
-                            "text": (obj.get("text") or "")[:16000],
-                            "redacted": False,
-                        }
-                    )
-                )
-            except DomainError:
-                projected.append({**ref_entry, "redacted": True})
-        data["result"]["packet"]["sources"] = projected
         return data
 
     def job_summary_json(self, row, details=True):
@@ -657,7 +678,7 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
     ):
         require(1 <= limit <= 100, "limit", "每页任务条数须在 1 至 100 之间")
         require(0 <= offset <= 100_000, "offset", "分页偏移超出范围")
-        _, actions = await authorize(self.db, self.actor, scope_id)
+        scope, actions = await authorize(self.db, self.actor, scope_id)
         statement = select(Job).where(
             Job.scope_id == scope_id,
             Job.kind.not_in(["author-draft", "index"]),
@@ -682,10 +703,41 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
         ).all()
         base_details = bool({"edit", "assess"} & set(actions))
         out = []
+        from ncc_data.creation.isolation import minimal_legacy_unverified_job
+        from ncc_data.creation.worker_stages import audit_creation_job
+
         for r in rows:
             if r.payload.get("requires_secret") and "secret" not in actions:
                 continue
             row_details = base_details or (r.kind == "export" and "export" in actions)
+            if r.kind == "creation":
+                audit = await audit_creation_job(self, scope, actions, r, check_drift=False)
+                if audit["same_scope_secret_denied"]:
+                    continue
+                if audit["legacy_unverified"]:
+                    out.append(jsonable(minimal_legacy_unverified_job(r)))
+                    continue
+                if summary:
+                    item = self.job_summary_json(r, details=row_details)
+                    if audit["has_cross_scope_revocation"]:
+                        item["result"] = {
+                            **item.get("result", {}),
+                            "summary": None,
+                            "score": None,
+                            "verdict": None,
+                            "derived_redacted": True,
+                            "clipped_source_ids": audit["revoked_commons_ids"],
+                        }
+                        if item.get("error") is not None:
+                            item["error"] = {
+                                "code": item["error"].get("code") if isinstance(item["error"], dict) else "source_revoked",
+                                "detail": "跨范围引用权限已撤销，衍生内容与错误细节已脱敏",
+                            }
+                            item["result"]["error"] = item["error"]
+                    out.append(item)
+                else:
+                    out.append(await self.serialize_job(r, details=row_details))
+                continue
             if summary:
                 out.append(self.job_summary_json(r, details=row_details))
             else:
@@ -693,7 +745,7 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
         return out
 
     async def _authorize_job_control(self, scope_id, job_id):
-        _, actions = await authorize(self.db, self.actor, scope_id, "read", lock=True)
+        scope, actions = await authorize(self.db, self.actor, scope_id, "read", lock=True)
         row = await self.db.scalar(
             select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True)
         )
@@ -715,6 +767,11 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
             "任务不可访问",
             404,
         )
+        if row.kind == "creation":
+            from ncc_data.creation.worker_stages import audit_creation_job
+
+            audit = await audit_creation_job(self, scope, actions, row, check_drift=False)
+            require(not audit["same_scope_secret_denied"], "not_found", "任务不可访问", 404)
         if row.kind == "export":
             await authorize(self.db, self.actor, scope_id, "export")
         elif row.kind == "creation" and row.payload.get("mode") == "assess":
@@ -753,6 +810,27 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
             "当前任务状态不支持重试",
             409,
         )
+        if row.kind == "creation":
+            from ncc_data.creation.worker_stages import audit_creation_job
+
+            scope, actions = await authorize(self.db, self.actor, scope_id, "read")
+            audit = await audit_creation_job(self, scope, actions, row, check_drift=True)
+            require(
+                not audit["legacy_unverified"],
+                "legacy_unverifiable_inputs",
+                "该历史任务缺少可完整核实的冻结来源，禁止重试；请重新发起新任务",
+                409,
+            )
+            require(not audit["same_scope_secret_denied"], "not_found", "任务不可访问", 404)
+            if audit["has_cross_scope_revocation"]:
+                raise DomainError(
+                    "source_revoked",
+                    "跨范围引用权限已撤销，禁止按旧快照重试；请重新发起新任务",
+                    409,
+                    clipped_source_ids=audit["revoked_commons_ids"],
+                )
+            if audit["drifted_code"]:
+                raise DomainError(audit["drifted_code"], audit["drifted_detail"] or "创作基线已变化", 409)
         res = dict(row.result or {})
         res.pop("error", None)
         row.result = res
@@ -770,7 +848,7 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
 
     async def intervene(self, scope_id, job_id, value):
         row = await self.job(scope_id, job_id, "read", lock=True)
-        await authorize(
+        scope, actions = await authorize(
             self.db, self.actor, scope_id, "assess" if row.payload.get("mode") == "assess" else "edit"
         )
         require(row.kind == "creation", "job_kind", "此操作仅适用于创作任务")
@@ -780,18 +858,61 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
             row.state = "paused" if value.action == "pause" else "cancelled"
         elif value.action == "resume":
             require(row.state in {"paused", "failed", "waiting"}, "job_state", "当前任务不能恢复", 409)
+            from ncc_data.creation.worker_stages import audit_creation_job
+
+            audit = await audit_creation_job(self, scope, actions, row, check_drift=True)
+            require(
+                not audit["legacy_unverified"],
+                "legacy_unverifiable_inputs",
+                "该历史任务缺少可完整核实的冻结来源，禁止恢复；请重新发起新任务",
+                409,
+            )
+            require(not audit["same_scope_secret_denied"], "not_found", "任务不可访问", 404)
+            if audit["has_cross_scope_revocation"]:
+                raise DomainError(
+                    "source_revoked",
+                    "跨范围引用权限已撤销，禁止按旧快照恢复；请重新发起新任务",
+                    409,
+                    clipped_source_ids=audit["revoked_commons_ids"],
+                )
+            if audit["drifted_code"]:
+                raise DomainError(audit["drifted_code"], audit["drifted_detail"] or "创作基线已变化", 409)
             row.cancel_requested, row.state = False, "queued"
             row.attempts = 0
         elif value.action == "change_objective":
             require(value.objective, "objective", "需要新的创作目标")
-            row.cancel_requested = False
-            row.payload = {
+            from ncc_data.creation.isolation import check_selection_not_in_secret_zone
+            from ncc_data.creation.worker_stages import build_frozen_inputs
+
+            target_live = (
+                await self.entity(scope_id, row.payload["entity_id"]) if row.payload.get("entity_id") else None
+            )
+            if (
+                target_live is not None
+                and row.payload.get("selection_start") is not None
+                and row.payload.get("selection_end") is not None
+            ):
+                check_selection_not_in_secret_zone(
+                    target_live.get("text") or "",
+                    row.payload["selection_start"],
+                    row.payload["selection_end"],
+                )
+            next_payload = {
                 **row.payload,
                 "objective": value.objective,
+                "base_version": scope.version,
+                "expected": target_live["version"] if target_live else None,
                 "generation": row.payload.get("generation", 0) + 1,
             }
+            frozen_inputs, packet_meta = await build_frozen_inputs(
+                self, scope, next_payload, target=target_live
+            )
+            row.cancel_requested = False
+            row.payload = next_payload
             row.state = "queued"
-            row.progress, row.result, row.attempts = {}, {}, 0
+            row.progress = {"stage": "prepare", "revisions": 0, "tokens": 0}
+            row.result = {"frozen_inputs": frozen_inputs, "packet": packet_meta}
+            row.attempts = 0
         else:
             candidates = row.result.get("candidates", [])
             require(
@@ -808,11 +929,15 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
         if "secret" not in actions:
             statement = statement.where(Assessment.actor_id == self.actor.id)
         rows = (await self.db.scalars(statement.order_by(Assessment.created_at.desc()).limit(100))).all()
-        visible_rows = [
-            r for r in rows if not r.report.get("requires_secret", True) or "secret" in actions
-        ]
+        from ncc_data.creation.worker_stages import audit_assessment_row
+
+        visible_items: list[tuple[Assessment, dict]] = []
+        for r in rows:
+            visible, projected_report = await audit_assessment_row(self, scope, actions, r)
+            if visible:
+                visible_items.append((r, projected_report))
         entity_meta: dict[str, tuple[str | None, str | None]] = {}
-        entity_ids = {r.entity_id for r in visible_rows if r.entity_id}
+        entity_ids = {r.entity_id for r, _ in visible_items if r.entity_id}
         if entity_ids:
             rev_stmt = (await self.revision_query(scope)).where(Revision.entity_id.in_(entity_ids))
             if "secret" not in actions:
@@ -827,22 +952,36 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
                 "entity_id": r.entity_id,
                 "entity_name": entity_meta.get(r.entity_id, (None, None))[0],
                 "entity_kind": entity_meta.get(r.entity_id, (None, None))[1],
-                "score": str(r.score) if r.score is not None else None,
-                "verdict": r.verdict,
+                "score": None
+                if projected_report.get("redacted")
+                else (str(r.score) if r.score is not None else None),
+                "verdict": "redacted" if projected_report.get("redacted") else r.verdict,
                 "scheme": r.scheme,
-                "report": r.report,
+                "report": projected_report,
+                "derived_redacted": bool(projected_report.get("derived_redacted")),
+                "legacy_unverified": bool(projected_report.get("legacy_unverified")),
                 "fresh": r.dependency_version == scope.version and r.policy_hash == POLICY_HASH,
                 "evaluator": r.evaluator,
                 "content_hash": r.content_hash,
                 "created_at": r.created_at.isoformat(),
             }
-            for r in visible_rows
+            for r, projected_report in visible_items
         ]
 
     async def feedback(self, scope_id, assessment_id, choice, note):
-        await authorize(self.db, self.actor, scope_id, "read")
+        scope, actions = await authorize(self.db, self.actor, scope_id, "read")
         row = await self.db.get(Assessment, assessment_id)
         require(row and row.scope_id == scope_id, "not_found", "评分不存在", 404)
+        from ncc_data.creation.worker_stages import audit_assessment_row
+
+        visible, projected_report = await audit_assessment_row(self, scope, actions, row)
+        require(visible, "not_found", "评分不存在", 404)
+        require(
+            not projected_report.get("derived_redacted"),
+            "source_revoked",
+            "跨范围引用权限已撤销，无法对该脱敏评分提交反馈",
+            403,
+        )
         require(choice in {"satisfied", "usable", "dislike", "prefer_other"}, "feedback", "未知反馈选项")
         self.db.add(
             Feedback(

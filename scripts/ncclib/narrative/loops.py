@@ -6,7 +6,22 @@ import re
 import sys
 from pathlib import Path
 from ..foundation.core import (DARK_LINE_COOL, L, MEMORY_CFG, MEMORY_LOG, SANDBOX_DIR, TRACK_PLAYBOOK, as_int, book_root, next_seq, read_jsonl, scene_path, EVENTS, FEEDBACK_KINDS, FEEDBACK_SOURCES, FINALE_LIST, FINALE_REQUIRED, KNOWLEDGE, NON_READER_TYPES, OPEN_STATES, PROMISES, READER_DATA, REVIEW_DIR, TEAM_POSITIONS, UNIT_REVIEW_REQUIRED, VOLUME_REVIEW_REQUIRED, current_chapter, die, ensure_m3_fields, ledger, load, load_cfg, mood_of, normalize_domain, now, open_unit, open_volume, range_chapters, read_json, save, unit_for_chapter, write_json)
-from .ledgers import chapter_touches, dark_line_cooling, dropped_ch, infer_line, is_dropped, is_paid, paid_ch, plight_lines, promise_last_touch, promise_overdue
+from .ledgers import (
+    chapter_touches,
+    dark_line_cooling,
+    dropped_ch,
+    infer_line,
+    is_dropped,
+    is_paid,
+    is_promise_planted,
+    paid_ch,
+    plight_lines,
+    promise_last_touch,
+    promise_needs_verify,
+    promise_overdue,
+    promise_plan_state,
+    promise_unplanted_due,
+)
 from ..assets.materials import material_cards, material_usage
 from .scenes import declared_reveal_ids, knowledge_rows, reveal_problems, revealing_ids
 from .views import GEN_BEGIN, GEN_RE, outside_block, write_block
@@ -433,20 +448,26 @@ def sandbox_lines(book_dir: Path, d: dict, lo: int = None, hi: int = None):
                 "|---|---|---|---|---|---|---|"]
         for p in sorted(active, key=lambda x: ({"明线": 0, "暗线": 1, "灰线": 2}[infer_line(x)], -(x.get("strength") or 0))):
             line = infer_line(p)
-            gap = max(lo - promise_last_touch(p, before_seq=lo), 0)
+            pstate = promise_plan_state(p)
+            is_unverified = promise_needs_verify(p)
+            gap = max(lo - promise_last_touch(p, before_seq=lo), 0) if is_promise_planted(p) else 0
             planned = [seq for seq in range(lo, hi + 1)
-                       if p.get("created_ch") == seq or paid_ch(p) == seq
+                       if (is_promise_planted(p) and p.get("created_ch") == seq) or paid_ch(p) == seq
                        or any(e.get("ch") == seq for e in p.get("progress", []))
                        or (scene_path(book_dir, seq).is_file() and p["id"] in scene_path(book_dir, seq).read_text("utf-8"))
                        or ((book_dir / L("chapter_outlines") / f"ch-{seq:04d}.md").is_file()
                            and p["id"] in (book_dir / L("chapter_outlines") / f"ch-{seq:04d}.md").read_text("utf-8"))]
-            warn = " ⚠暗香断档" if line in ("暗线", "灰线") and gap >= DARK_LINE_COOL and not planned else ""
+            warn = " ⚠暗香断档" if is_promise_planted(p) and line in ("暗线", "灰线") and gap >= DARK_LINE_COOL and not planned else ""
             if warn:
                 unplanned_cool.append((p, line, gap))
+            state_badge = "[待核]" if is_unverified else ("[待埋]" if pstate == "planned" else "")
             cover = f"伪装：{p['surface_cover']}（{p['content']}）" if p.get("surface_cover") else p["content"]
+            if state_badge:
+                cover = f"{state_badge} {cover}"
             truth = p.get("true_meaning") or "—"
-            plan_txt = "第" + "、".join(map(str, planned)) + "章" if planned else ("待织入！" if warn else "待排")
-            out.append(f"| {_cell(p['id'])} | {_cell(line)} | {_cell(p['type'])}·{p.get('strength')} | {_cell(cover)} | {_cell(truth)} | {gap}章{warn} | {_cell(plan_txt)} |")
+            plan_txt = "第" + "、".join(map(str, planned)) + "章" if planned else ("待核定" if is_unverified else ("待埋设" if pstate == "planned" else ("待织入！" if warn else "待排")))
+            gap_txt = f"{gap}章{warn}" if is_promise_planted(p) else ("待核" if is_unverified else "未埋")
+            out.append(f"| {_cell(p['id'])} | {_cell(line)} | {_cell(p['type'])}·{p.get('strength')} | {_cell(cover)} | {_cell(truth)} | {gap_txt} | {_cell(plan_txt)} |")
     else:
         out.append("（承诺台账暂无开放中的明暗灰线索，开战前请先用 `promise add --line 明线|暗线|灰线` 布线）")
 
@@ -543,9 +564,15 @@ def sandbox_lines(book_dir: Path, d: dict, lo: int = None, hi: int = None):
             cur_run = []
     if len(max_press) >= 3:
         findings.append(f"- **[呈出品人 A/B 拍板项] 连压憋屈预警**：第 {max_press[0]}–{max_press[-1]} 章连续 {len(max_press)} 章纯蓄压，触碰「受挫不受辱、大死局每 2 章必赢一手局部筹码」红线，请给 A/B 两个插爽方案供出品人二选一！")
-    open_dark_only = [p for p in active if infer_line(p) == "暗线"]
+    open_dark_only = [p for p in active if infer_line(p) == "暗线" and is_promise_planted(p)]
     if len(open_dark_only) > 5:
         findings.append(f"- **[后台锁池项] 暗线池超载预警**：当前同时活跃暗线 {len(open_dark_only)} 条 > 封顶 5 条（1全书终极＋2本卷黑手＋2短线惊雷），暂停新挖暗坑，优先回收旧伏笔。")
+    unplanted_due_items = [p for p in active if promise_unplanted_due(p, hi)]
+    if unplanted_due_items:
+        findings.append("- **[规划提示] 待埋设窗口临近**：" + "、".join(p["id"] for p in unplanted_due_items[:5]) + "（仍处于待埋设，未计入已埋活跃暗线或逾期报错）。")
+    verify_items = [p for p in items if p.get("type") != "暂定决策" and promise_needs_verify(p)]
+    if verify_items:
+        findings.append("- **[待核伏笔告警（保留原值）]**：" + "、".join(p["id"] for p in verify_items[:5]) + " 缺乏可靠埋设/回收实证或章节锚点遗失，已按未公开隔离，请先用 `promise verify` 核定。")
     if hi - lo + 1 >= 8 and not resolved_old and [p for p in active if p.get("type") in ("伏笔", "悬念") and (as_int(p.get("created_ch")) or hi) < hi]:
         findings.append("- **[呈出品人 A/B 拍板项] 十章一响提醒**：本轮 8–12 章单元尚未安排旧伏笔炸响回收，建议挑 1 条中短线惊雷在本轮揭晓兑现以拉满头皮发麻正反馈。")
     dark_open = [p for p in active if infer_line(p) in ("暗线", "灰线")]

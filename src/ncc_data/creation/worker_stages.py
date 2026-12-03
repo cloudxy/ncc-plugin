@@ -3,6 +3,17 @@
 from sqlalchemy import select
 
 from ncc_data.application.security import authorize
+from ncc_data.creation.isolation import (
+    CAPABILITY_HASH,
+    CHAPTER_KINDS,
+    ISOLATION_CAPABILITY_VERSION,
+    STAGE_ROLE_MAP,
+    book_order_digest,
+    check_selection_not_in_secret_zone,
+    redact_assessment_report,
+    role_projection_for_target,
+    strip_inline_secret_sections,
+)
 from ncc_data.creation.model_route import ensure_job_route, purpose_slot
 from ncc_data.domain.contracts import ChangeInput, CreationInput
 from ncc_data.domain.creation import creation_scheme
@@ -12,12 +23,13 @@ from ncc_data.persistence.models import (
     Audit,
     Calibration,
     Delegation,
+    Entity,
     Job,
     Revision,
     uid,
     utcnow,
 )
-from ncc_shared.errors import require
+from ncc_shared.errors import DomainError, require
 from ncc_shared.quality.policy import POLICY_HASH
 from ncc_shared.serialization import digest
 
@@ -274,6 +286,870 @@ def _studio_inputs(payload):
     )
 
 
+def _is_scoped_credential(actor, payload: dict | None) -> bool:
+    return bool((payload or {}).get("credential_id") or getattr(actor, "_credential_id", None))
+
+
+def _copy_actor_without_scope_lock(service, payload):
+    """Return a Service for cross-scope reads: scoped credentials stay locked to their own scope."""
+    import copy
+
+    if _is_scoped_credential(service.actor, payload):
+        return service
+    viewer = copy.copy(service.actor)
+    for attr in ("_access_scope", "_access_actions"):
+        if hasattr(viewer, attr):
+            delattr(viewer, attr)
+    return type(service)(service.db, viewer)
+
+
+async def read_cross_scope_entity(service, payload, scope_id, entity_id, revision_id=None):
+    """Live + pinned revision read for a cross-scope reference using the actor's live permissions."""
+    if (
+        _is_scoped_credential(service.actor, payload)
+        and hasattr(service.actor, "_access_scope")
+        and service.actor._access_scope != scope_id
+    ):
+        raise DomainError("forbidden", "范围凭据无权读取跨范围引用", 403)
+    reader_svc = _copy_actor_without_scope_lock(service, payload)
+    live = await reader_svc.entity(scope_id, entity_id)
+    require(not live.get("deleted"), "not_found", "引用对象已停用", 404)
+    if revision_id:
+        pinned = await reader_svc.revision(scope_id, entity_id, revision_id)
+        require(not pinned.get("deleted"), "not_found", "引用对象已停用", 404)
+        # Re-apply latest live definition's secret property rules onto pinned revision data
+        live_spec_props = (live.get("definition_spec") or {}).get("properties") or {}
+        if live_spec_props and isinstance(pinned.get("data"), dict):
+            cleaned_data = {
+                k: v
+                for k, v in pinned["data"].items()
+                if not live_spec_props.get(k, {}).get("secret")
+            }
+            pinned = {**pinned, "data": cleaned_data}
+        return pinned
+    return live
+
+
+async def build_frozen_inputs(
+    service,
+    scope,
+    payload: dict,
+    *,
+    target: dict | None = None,
+    ordered_chapters: list[dict] | None = None,
+    model_route: dict | None = None,
+) -> tuple[dict, dict]:
+    """Freeze immutable input provenance manifest (`frozen_inputs`) and metadata-only `packet_meta`.
+
+    NEVER stores plaintext chapter prose or source text in `frozen_inputs` or `packet_meta`.
+    """
+    if ordered_chapters is None:
+        _, ordered_chapters = await _scope_volumes_and_chapters(service, scope)
+    if target is None and payload.get("entity_id"):
+        target = await service.entity(scope.id, payload["entity_id"])
+
+    target_kind = (target or {}).get("kind") or payload.get("kind") or "chapter"
+    target_meta = None
+    if target is not None:
+        t_text = target.get("text") or ""
+        sel_start = payload.get("selection_start")
+        sel_end = payload.get("selection_end")
+        sel_sha = digest(t_text[sel_start:sel_end]) if (sel_start is not None and sel_end is not None) else None
+        target_meta = {
+            "entity_id": target["id"],
+            "revision_id": target["revision"],
+            "version": target["version"],
+            "kind": target_kind,
+            "content_hash": digest(t_text),
+            "selection_start": sel_start,
+            "selection_end": sel_end,
+            "selection_sha256": sel_sha,
+        }
+
+    same_scope_sources: list[dict] = []
+    packet_sources_meta: list[dict] = []
+    entity_ids: list[str] = []
+    role_proj = role_projection_for_target(target_kind, stage="write")
+    for eid in payload.get("source_ids") or []:
+        obj = await service.entity(scope.id, eid)
+        c_hash = obj.get("content_hash") or digest(obj.get("text") or "")
+        same_scope_sources.append(
+            {
+                "entity_id": eid,
+                "revision_id": obj["revision"],
+                "version": obj["version"],
+                "content_hash": c_hash,
+                "role_projection": role_proj,
+            }
+        )
+        packet_sources_meta.append(
+            {
+                "id": eid,
+                "revision": obj["revision"],
+                "version": obj["version"],
+                "content_hash": c_hash,
+                "readonly": True,
+            }
+        )
+        entity_ids.append(eid)
+
+    commons_refs_frozen: list[dict] = []
+    for ref in payload.get("commons_refs") or []:
+        ref_sid = ref["scope_id"] if isinstance(ref, dict) else ref.scope_id
+        ref_eid = ref["entity_id"] if isinstance(ref, dict) else ref.entity_id
+        obj = await read_cross_scope_entity(service, payload, ref_sid, ref_eid, revision_id=None)
+        c_hash = obj.get("content_hash") or digest(obj.get("text") or "")
+        commons_refs_frozen.append(
+            {
+                "scope_id": ref_sid,
+                "entity_id": ref_eid,
+                "revision_id": obj["revision"],
+                "version": obj["version"],
+                "content_hash": c_hash,
+            }
+        )
+        packet_sources_meta.append(
+            {
+                "id": ref_eid,
+                "scope_id": ref_sid,
+                "revision": obj["revision"],
+                "version": obj["version"],
+                "content_hash": c_hash,
+                "readonly": True,
+            }
+        )
+
+    # Canonical preceding chapters (strictly prior in book order; empty for ch 1; all prior for unwritten new chapter)
+    if target and target.get("kind") in {"chapter", "章节"}:
+        target_index = next((idx for idx, c in enumerate(ordered_chapters) if c["id"] == target["id"]), None)
+        prior_candidates = ordered_chapters[:target_index] if target_index is not None else []
+        next_position = target.get("data", {}).get("position", 0)
+    else:
+        prior_candidates = ordered_chapters
+        loose_positions = [
+            int((c.get("data") or {}).get("position", 0))
+            for c in ordered_chapters
+            if not (c.get("data") or {}).get("parent_id")
+            and isinstance((c.get("data") or {}).get("position", 0), int)
+            and not isinstance((c.get("data") or {}).get("position", 0), bool)
+        ]
+        next_position = (max(loose_positions) + 1) if loose_positions else (0 if ordered_chapters else 1)
+
+    preceding_chapters: list[dict] = []
+    picked_prev: list[tuple[dict, dict]] = []
+    for cand in reversed(prior_candidates):
+        try:
+            full = await service.entity(scope.id, cand["id"])
+        except DomainError:
+            continue
+        picked_prev.append((cand, full))
+        if len(picked_prev) >= 3:
+            break
+    picked_prev.reverse()
+    for cand, full in picked_prev:
+        visible_full, _ = strip_inline_secret_sections(full.get("text") or "")
+        tail = visible_full[-8000:]
+        t_hash = digest(tail)
+        preceding_chapters.append(
+            {
+                "entity_id": full["id"],
+                "revision_id": full["revision"],
+                "book_order": cand.get("book_order"),
+                "tail_sha256": t_hash,
+            }
+        )
+        packet_sources_meta.append(
+            {
+                "id": full["id"],
+                "revision": full["revision"],
+                "version": full["version"],
+                "content_hash": full.get("content_hash") or t_hash,
+                "preceding": True,
+            }
+        )
+        entity_ids.append(full["id"])
+
+    frozen = {
+        "schema": 1,
+        "packet_epoch": 1,
+        "target": target_meta,
+        "same_scope_sources": same_scope_sources,
+        "commons_refs": commons_refs_frozen,
+        "preceding_chapters": preceding_chapters,
+        "fingerprints": {
+            "base_version": scope.version,
+            "book_order_digest": book_order_digest(ordered_chapters),
+            "policy_hash": payload.get("policy_hash") or POLICY_HASH,
+            "capability_hash": CAPABILITY_HASH,
+            "role_profile_version": ISOLATION_CAPABILITY_VERSION,
+            "stage_role_map": dict(STAGE_ROLE_MAP),
+            "model_route": ensure_job_route(model_route) if model_route else None,
+        },
+        "prompt_meta": {
+            "objective_hash": digest(payload.get("objective") or ""),
+            "guidance_hash": digest(payload.get("guidance") or ""),
+            "beat_outline_hash": digest(payload.get("beat_outline") or ""),
+            "next_position": next_position,
+        },
+    }
+    packet_meta = {
+        "entity_ids": entity_ids,
+        "next_position": next_position,
+        "sources": packet_sources_meta,
+    }
+    return frozen, packet_meta
+
+
+async def _entity_requires_secret_live(service, scope, entity_id: str, pinned_revision_id: str | None = None) -> tuple[bool, bool, dict | None]:
+    """Check whether a same-scope entity currently requires `secret` permission under live entity + latest Definition.
+
+    Returns `(exists_and_active, requires_secret, live_raw)`.
+    """
+    try:
+        live_raw = await service.raw_entity(scope, entity_id)
+    except DomainError:
+        return False, False, None
+    if live_raw.get("deleted"):
+        return False, bool(live_raw.get("secret")), live_raw
+    if live_raw.get("secret"):
+        return True, True, live_raw
+    # Check latest Definition for any property on live or pinned data that is now secret: true
+    try:
+        defn = await service.definition(scope, live_raw["kind"])
+        props = (defn.spec or {}).get("properties") or {}
+    except DomainError:
+        props = {}
+    secret_keys = {k for k, rule in props.items() if isinstance(rule, dict) and rule.get("secret")}
+    if secret_keys:
+        live_data = live_raw.get("data") or {}
+        if any(k in live_data for k in secret_keys):
+            return True, True, live_raw
+        if pinned_revision_id:
+            rev_row = await service.db.get(Revision, pinned_revision_id)
+            if rev_row is not None and isinstance(rev_row.body, dict):
+                rev_data = rev_row.body.get("data") or {}
+                if any(k in rev_data for k in secret_keys):
+                    return True, True, live_raw
+    return True, False, live_raw
+
+
+async def _find_revision_by_version(service, entity_id: str, version_str: str | None) -> Revision | None:
+    """Resolve an exact historical Revision row from a `scope_id:version` string."""
+    if not isinstance(version_str, str) or ":" not in version_str:
+        return None
+    rev_scope, ver_part = version_str.rsplit(":", 1)
+    if not rev_scope or not ver_part.isdigit():
+        return None
+    return await service.db.scalar(
+        select(Revision).where(
+            Revision.entity_id == entity_id,
+            Revision.scope_id == rev_scope,
+            Revision.version == int(ver_part),
+        )
+    )
+
+
+def _classify_and_verify_legacy_same_scope_source(
+    item: dict,
+    rev_row: Revision,
+    *,
+    declared_sources: set[str],
+    seen_explicit: set[str],
+) -> tuple[bool, bool]:
+    """Classify a same-scope legacy packet source (`is_preceding`) and verify its text window against `rev_row`.
+
+    Legacy `worker.py` stored:
+    - explicit `source_ids` with `text[:16000]`
+    - auto-included preceding chapters with `text[-8000:]`
+    Returns `(is_valid, is_preceding)`.
+    """
+    item_eid = str(item.get("id") or "")
+    body = rev_row.body if isinstance(rev_row.body, dict) else {}
+    rev_kind = str(body.get("kind") or "").strip()
+    rev_text = str(body.get("text") or "")
+
+    if item.get("preceding") is True:
+        is_preceding = True
+    elif item_eid in declared_sources:
+        # If an explicit source chapter was also auto-included as a preceding chapter,
+        # the first occurrence is explicit ([:16000]) and the second occurrence is preceding ([-8000:]).
+        is_preceding = rev_kind in CHAPTER_KINDS and item_eid in seen_explicit
+    else:
+        is_preceding = rev_kind in CHAPTER_KINDS
+
+    if item.get("text") is not None:
+        item_text = item.get("text")
+        if not isinstance(item_text, str):
+            return False, is_preceding
+        if is_preceding:
+            visible_rev, _ = strip_inline_secret_sections(rev_text)
+            if item_text not in {rev_text[-8000:], visible_rev[-8000:]}:
+                return False, is_preceding
+        else:
+            if item_text != rev_text[:16000]:
+                return False, is_preceding
+    return True, is_preceding
+
+
+async def reconstruct_verified_legacy_frozen_inputs(
+    service,
+    scope,
+    payload: dict,
+    legacy_packet: dict | None,
+    *,
+    model_route: dict | None = None,
+) -> tuple[dict, dict]:
+    """Reconstruct frozen_inputs exclusively from verified historical Revision rows (never live mutated entities)."""
+    require(
+        isinstance(legacy_packet, dict) and isinstance(legacy_packet.get("sources"), list),
+        "legacy_unverifiable_inputs",
+        "该历史任务缺少可完整核实的冻结来源，禁止续跑；请重新发起新任务",
+        409,
+    )
+    _, ordered_chapters = await _scope_volumes_and_chapters(service, scope)
+    order_by_id = {c["id"]: c.get("book_order") for c in ordered_chapters}
+
+    target_id = payload.get("entity_id")
+    target_kind = payload.get("kind") or "chapter"
+    target_meta = None
+    if target_id:
+        target_rev = await _find_revision_by_version(service, target_id, payload.get("expected"))
+        require(
+            target_rev is not None and isinstance(target_rev.body, dict),
+            "legacy_unverifiable_inputs",
+            "该历史任务缺少可核实的目标历史修订，禁止续跑；请重新发起新任务",
+            409,
+        )
+        t_body = target_rev.body
+        t_text = str(t_body.get("text") or "")
+        if legacy_packet.get("current") is not None:
+            require(
+                legacy_packet.get("current") == t_text,
+                "legacy_unverifiable_inputs",
+                "该历史任务正文与目标历史修订不一致，禁止续跑；请重新发起新任务",
+                409,
+            )
+        target_kind = str(t_body.get("kind") or target_kind)
+        sel_start = payload.get("selection_start")
+        sel_end = payload.get("selection_end")
+        sel_sha = None
+        if sel_start is not None or sel_end is not None:
+            require(
+                isinstance(sel_start, int)
+                and isinstance(sel_end, int)
+                and 0 <= sel_start < sel_end <= len(t_text),
+                "legacy_unverifiable_inputs",
+                "该历史任务选段偏移无效，禁止续跑；请重新发起新任务",
+                409,
+            )
+            check_selection_not_in_secret_zone(t_text, sel_start, sel_end)
+            sel_sha = digest(t_text[sel_start:sel_end])
+        target_meta = {
+            "entity_id": target_id,
+            "revision_id": target_rev.id,
+            "version": f"{target_rev.scope_id}:{target_rev.version}",
+            "kind": target_kind,
+            "content_hash": digest(t_text),
+            "selection_start": sel_start,
+            "selection_end": sel_end,
+            "selection_sha256": sel_sha,
+        }
+
+    same_scope_sources: list[dict] = []
+    commons_refs_frozen: list[dict] = []
+    preceding_chapters: list[dict] = []
+    packet_sources_meta: list[dict] = []
+    entity_ids: list[str] = []
+    declared_sources = set(payload.get("source_ids") or [])
+    declared_commons = {
+        (ref["scope_id"], ref["entity_id"])
+        for ref in (payload.get("commons_refs") or [])
+        if isinstance(ref, dict) and ref.get("scope_id") and ref.get("entity_id")
+    }
+    verified_same: set[str] = set()
+    verified_commons: set[tuple[str, str]] = set()
+    seen_explicit: set[str] = set()
+    seen_preceding: set[str] = set()
+    role_proj = role_projection_for_target(target_kind, stage="write")
+
+    for item in legacy_packet.get("sources") or []:
+        require(
+            isinstance(item, dict) and item.get("id") and item.get("revision"),
+            "legacy_unverifiable_inputs",
+            "该历史任务存在缺少历史修订标识的来源，禁止续跑；请重新发起新任务",
+            409,
+        )
+        item_eid = str(item["id"])
+        item_rev = str(item["revision"])
+        item_sid = item.get("scope_id")
+        if item_sid and item_sid != scope.id:
+            obj = await read_cross_scope_entity(service, payload, item_sid, item_eid, revision_id=item_rev)
+            c_hash = obj.get("content_hash") or digest(obj.get("text") or "")
+            commons_refs_frozen.append(
+                {
+                    "scope_id": item_sid,
+                    "entity_id": item_eid,
+                    "revision_id": item_rev,
+                    "version": obj.get("version"),
+                    "content_hash": c_hash,
+                }
+            )
+            packet_sources_meta.append(
+                {
+                    "id": item_eid,
+                    "scope_id": item_sid,
+                    "revision": item_rev,
+                    "version": obj.get("version"),
+                    "content_hash": c_hash,
+                    "readonly": True,
+                }
+            )
+            verified_commons.add((item_sid, item_eid))
+        else:
+            rev_row = await service.db.get(Revision, item_rev)
+            require(
+                rev_row is not None
+                and rev_row.entity_id == item_eid
+                and isinstance(rev_row.body, dict)
+                and not rev_row.body.get("deleted"),
+                "legacy_unverifiable_inputs",
+                "该历史任务同范围来源修订无法核实，禁止续跑；请重新发起新任务",
+                409,
+            )
+            text_ok, is_preceding = _classify_and_verify_legacy_same_scope_source(
+                item,
+                rev_row,
+                declared_sources=declared_sources,
+                seen_explicit=seen_explicit,
+            )
+            require(
+                text_ok,
+                "legacy_unverifiable_inputs",
+                "该历史任务同范围来源内容与历史修订不符，禁止续跑；请重新发起新任务",
+                409,
+            )
+            c_hash = rev_row.content_hash or digest(str(rev_row.body.get("text") or ""))
+            if is_preceding:
+                if item_eid not in seen_preceding:
+                    seen_preceding.add(item_eid)
+                    visible_full, _ = strip_inline_secret_sections(str(rev_row.body.get("text") or ""))
+                    tail_sha = digest(visible_full[-8000:])
+                    preceding_chapters.append(
+                        {
+                            "entity_id": item_eid,
+                            "revision_id": rev_row.id,
+                            "book_order": order_by_id.get(item_eid),
+                            "tail_sha256": tail_sha,
+                        }
+                    )
+                    packet_sources_meta.append(
+                        {
+                            "id": item_eid,
+                            "revision": rev_row.id,
+                            "version": f"{rev_row.scope_id}:{rev_row.version}",
+                            "content_hash": c_hash,
+                            "preceding": True,
+                        }
+                    )
+            else:
+                seen_explicit.add(item_eid)
+                same_scope_sources.append(
+                    {
+                        "entity_id": item_eid,
+                        "revision_id": rev_row.id,
+                        "version": f"{rev_row.scope_id}:{rev_row.version}",
+                        "content_hash": c_hash,
+                        "role_projection": role_proj,
+                    }
+                )
+                packet_sources_meta.append(
+                    {
+                        "id": item_eid,
+                        "revision": rev_row.id,
+                        "version": f"{rev_row.scope_id}:{rev_row.version}",
+                        "content_hash": c_hash,
+                        "readonly": True,
+                    }
+                )
+                verified_same.add(item_eid)
+            if item_eid not in entity_ids:
+                entity_ids.append(item_eid)
+
+    require(
+        declared_sources <= verified_same and declared_commons <= verified_commons,
+        "legacy_unverifiable_inputs",
+        "该历史任务存在未冻结历史修订的来源，禁止续跑；请重新发起新任务",
+        409,
+    )
+
+    frozen = {
+        "schema": 1,
+        "packet_epoch": 1,
+        "target": target_meta,
+        "same_scope_sources": same_scope_sources,
+        "commons_refs": commons_refs_frozen,
+        "preceding_chapters": preceding_chapters,
+        "fingerprints": {
+            "base_version": payload.get("base_version"),
+            "book_order_digest": book_order_digest(ordered_chapters),
+            "policy_hash": payload.get("policy_hash") or POLICY_HASH,
+            "capability_hash": CAPABILITY_HASH,
+            "role_profile_version": ISOLATION_CAPABILITY_VERSION,
+            "stage_role_map": dict(STAGE_ROLE_MAP),
+            "model_route": ensure_job_route(model_route) if model_route else None,
+        },
+        "prompt_meta": {
+            "objective_hash": digest(payload.get("objective") or ""),
+            "guidance_hash": digest(payload.get("guidance") or ""),
+            "beat_outline_hash": digest(payload.get("beat_outline") or ""),
+            "next_position": legacy_packet.get("next_position", 0),
+        },
+    }
+    packet_meta = {
+        "entity_ids": entity_ids,
+        "next_position": legacy_packet.get("next_position", 0),
+        "sources": packet_sources_meta,
+    }
+    return frozen, packet_meta
+
+
+async def audit_creation_job(
+    service,
+    scope,
+    actions: set[str] | list[str],
+    row: Job,
+    *,
+    check_drift: bool = False,
+) -> dict:
+    """Single source of truth for real-time job provenance, secret permission, cross-scope revocation, and drift checks."""
+    action_set = set(actions)
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    result = row.result if isinstance(row.result, dict) else {}
+    frozen = result.get("frozen_inputs")
+
+    requires_secret = bool(payload.get("requires_secret"))
+    revoked_commons_ids: list[str] = []
+    drifted_code: str | None = None
+    drifted_detail: str | None = None
+
+    # --- Branch B: Pre-upgrade legacy job (no frozen_inputs) ---
+    if not (isinstance(frozen, dict) and frozen.get("schema")):
+        legacy_unverified = False
+        if payload.get("base_version") is None:
+            legacy_unverified = True
+
+        legacy_packet = result.get("packet")
+        if not isinstance(legacy_packet, dict) or not isinstance(legacy_packet.get("sources"), list):
+            legacy_unverified = True
+
+        # Trace target entity against its pinned historical `expected` revision (never live mutable revision alone)
+        target_id = payload.get("entity_id")
+        target_rev: Revision | None = None
+        live_target_raw: dict | None = None
+        if target_id:
+            target_rev = await _find_revision_by_version(service, target_id, payload.get("expected"))
+            if target_rev is None or not isinstance(target_rev.body, dict):
+                legacy_unverified = True
+            exists, sec, live_target_raw = await _entity_requires_secret_live(
+                service, scope, target_id, pinned_revision_id=target_rev.id if target_rev else None
+            )
+            requires_secret |= sec
+            if not exists:
+                legacy_unverified = True
+            if isinstance(legacy_packet, dict) and legacy_packet.get("current") is not None:
+                if target_rev is None or (target_rev.body or {}).get("text") != legacy_packet.get("current"):
+                    legacy_unverified = True
+            if payload.get("selection_start") is not None and target_rev is not None:
+                t_text = str((target_rev.body or {}).get("text") or "")
+                s_start, s_end = payload.get("selection_start"), payload.get("selection_end")
+                if not (isinstance(s_start, int) and isinstance(s_end, int) and 0 <= s_start < s_end <= len(t_text)):
+                    legacy_unverified = True
+                else:
+                    try:
+                        check_selection_not_in_secret_zone(t_text, s_start, s_end)
+                    except DomainError:
+                        legacy_unverified = True
+        elif isinstance(legacy_packet, dict) and legacy_packet.get("current"):
+            legacy_unverified = True
+
+        # Trace all pinned source revisions inside legacy_packet["sources"]
+        declared_sources = {str(x) for x in (payload.get("source_ids") or [])}
+        seen_explicit_same: set[str] = set()
+        verified_same_revs: dict[str, tuple[str, dict | None]] = {}
+        verified_commons_revs: dict[tuple[str, str], str] = {}
+        if isinstance(legacy_packet, dict) and isinstance(legacy_packet.get("sources"), list):
+            for item in legacy_packet["sources"]:
+                if not isinstance(item, dict) or not item.get("id") or not item.get("revision"):
+                    legacy_unverified = True
+                    continue
+                item_eid = str(item["id"])
+                item_rev = str(item["revision"])
+                item_sid = item.get("scope_id")
+                if item_sid and item_sid != row.scope_id:
+                    ext_rev = await service.db.get(Revision, item_rev)
+                    if (
+                        ext_rev is None
+                        or ext_rev.entity_id != item_eid
+                        or not isinstance(ext_rev.body, dict)
+                        or ext_rev.body.get("deleted")
+                    ):
+                        legacy_unverified = True
+                    else:
+                        verified_commons_revs[(str(item_sid), item_eid)] = item_rev
+                        try:
+                            await read_cross_scope_entity(
+                                service, payload, item_sid, item_eid, revision_id=item_rev
+                            )
+                        except DomainError:
+                            revoked_commons_ids.append(item_eid)
+                else:
+                    rev_row = await service.db.get(Revision, item_rev)
+                    if (
+                        rev_row is None
+                        or rev_row.entity_id != item_eid
+                        or not isinstance(rev_row.body, dict)
+                        or rev_row.body.get("deleted")
+                    ):
+                        legacy_unverified = True
+                    elif item.get("content_hash") and rev_row.content_hash != item.get("content_hash"):
+                        legacy_unverified = True
+                    else:
+                        text_ok, is_preceding = _classify_and_verify_legacy_same_scope_source(
+                            item,
+                            rev_row,
+                            declared_sources=declared_sources,
+                            seen_explicit=seen_explicit_same,
+                        )
+                        if not text_ok:
+                            legacy_unverified = True
+                        else:
+                            if not is_preceding:
+                                seen_explicit_same.add(item_eid)
+                            exists, sec, live_src = await _entity_requires_secret_live(
+                                service, scope, item_eid, pinned_revision_id=item_rev
+                            )
+                            requires_secret |= sec
+                            if not exists:
+                                legacy_unverified = True
+                            verified_same_revs[item_eid] = (item_rev, live_src)
+
+        # Every declared same-scope source_id MUST have a verified historical Revision in legacy_packet["sources"]
+        for eid in payload.get("source_ids") or []:
+            exists, sec, _ = await _entity_requires_secret_live(service, scope, eid)
+            requires_secret |= sec
+            if not exists or str(eid) not in verified_same_revs:
+                legacy_unverified = True
+
+        # Every declared cross-scope commons_ref MUST have a verified historical Revision in legacy_packet["sources"]
+        for ref in payload.get("commons_refs") or []:
+            ref_sid = ref.get("scope_id") if isinstance(ref, dict) else None
+            ref_eid = ref.get("entity_id") if isinstance(ref, dict) else None
+            if not ref_sid or not ref_eid:
+                legacy_unverified = True
+                continue
+            key_pair = (str(ref_sid), str(ref_eid))
+            if key_pair not in verified_commons_revs:
+                legacy_unverified = True
+                # Still check live cross-scope access so revocation is also detected
+                try:
+                    await read_cross_scope_entity(service, payload, ref_sid, ref_eid, revision_id=None)
+                except DomainError:
+                    if str(ref_eid) not in revoked_commons_ids:
+                        revoked_commons_ids.append(str(ref_eid))
+
+        if any(result.get(k) for k in ("candidates", "plan", "draft")) and not isinstance(legacy_packet, dict):
+            legacy_unverified = True
+
+        if legacy_unverified:
+            drifted_code = "legacy_unverifiable_inputs"
+            drifted_detail = "该历史任务缺少可完整核实的冻结来源，禁止续跑或采用；请重新发起新任务"
+        elif check_drift:
+            if scope.version != payload.get("base_version"):
+                drifted_code = "version_conflict"
+                drifted_detail = "历史任务基线版本已变化，保留已有候选供比较，请重新发起新任务"
+            elif target_rev is not None and live_target_raw is not None and live_target_raw.get("revision") != target_rev.id:
+                drifted_code = "version_conflict"
+                drifted_detail = "历史任务目标修订已漂移，保留已有候选供比较，请重新发起新任务"
+            elif payload.get("policy_hash") != POLICY_HASH:
+                drifted_code = "base_or_capability_drifted"
+                drifted_detail = "评分策略已变化，请重新发起新任务"
+            else:
+                for pinned_rev_id, live_src in verified_same_revs.values():
+                    if live_src is None or live_src.get("revision") != pinned_rev_id:
+                        drifted_code = "version_conflict"
+                        drifted_detail = "历史任务引用资料已变化，请重新发起新任务"
+                        break
+
+        same_scope_secret_denied = bool(requires_secret and "secret" not in action_set)
+        return {
+            "legacy_unverified": legacy_unverified,
+            "requires_secret": requires_secret,
+            "same_scope_secret_denied": same_scope_secret_denied,
+            "revoked_commons_ids": sorted(set(revoked_commons_ids)),
+            "has_cross_scope_revocation": bool(revoked_commons_ids),
+            "drifted_code": drifted_code,
+            "drifted_detail": drifted_detail,
+        }
+
+    # --- Branch A: Modern job with immutable frozen_inputs ---
+    target_meta = frozen.get("target")
+    same_scope_entries: list[tuple[str, str | None]] = []
+    if isinstance(target_meta, dict) and target_meta.get("entity_id"):
+        same_scope_entries.append((str(target_meta["entity_id"]), target_meta.get("revision_id")))
+    for src in frozen.get("same_scope_sources") or []:
+        if isinstance(src, dict) and src.get("entity_id"):
+            same_scope_entries.append((str(src["entity_id"]), src.get("revision_id")))
+    for pre in frozen.get("preceding_chapters") or []:
+        if isinstance(pre, dict) and pre.get("entity_id"):
+            same_scope_entries.append((str(pre["entity_id"]), pre.get("revision_id")))
+
+    live_target_raw = None
+    seen_eids: set[str] = set()
+    for eid, rev_id in same_scope_entries:
+        if eid in seen_eids:
+            continue
+        seen_eids.add(eid)
+        exists, sec, live_raw = await _entity_requires_secret_live(service, scope, eid, pinned_revision_id=rev_id)
+        requires_secret |= sec
+        if isinstance(target_meta, dict) and eid == target_meta.get("entity_id"):
+            live_target_raw = live_raw
+        if not exists and check_drift and drifted_code is None:
+            drifted_code = "version_conflict"
+            drifted_detail = "创作引用的目标或资料对象已停用，保留已有候选供比较，请重新发起新任务"
+
+    # Re-evaluate cross-scope commons_refs (even when actor holds `secret` on target scope!)
+    for ref in frozen.get("commons_refs") or []:
+        if not isinstance(ref, dict):
+            continue
+        ref_sid = ref.get("scope_id")
+        ref_eid = ref.get("entity_id")
+        ref_rev = ref.get("revision_id")
+        if not ref_sid or not ref_eid:
+            continue
+        try:
+            await read_cross_scope_entity(service, payload, ref_sid, ref_eid, revision_id=ref_rev)
+        except DomainError:
+            revoked_commons_ids.append(str(ref_eid))
+
+    if check_drift and drifted_code is None:
+        fp = frozen.get("fingerprints") if isinstance(frozen.get("fingerprints"), dict) else {}
+        if scope.version != payload.get("base_version"):
+            drifted_code = "version_conflict"
+            drifted_detail = "创作基线或目标修订已变化，保留已有候选供比较，请重新发起新任务"
+        elif (
+            isinstance(target_meta, dict)
+            and target_meta.get("revision_id")
+            and live_target_raw is not None
+            and live_target_raw.get("revision") != target_meta.get("revision_id")
+        ):
+            drifted_code = "version_conflict"
+            drifted_detail = "目标修订已漂移，保留已有候选供比较，请重新发起新任务"
+        elif fp.get("policy_hash") != POLICY_HASH or payload.get("policy_hash") != POLICY_HASH:
+            drifted_code = "base_or_capability_drifted"
+            drifted_detail = "评分策略已变化，保留已有候选供比较，请重新发起新任务"
+        elif fp.get("capability_hash") and fp.get("capability_hash") != CAPABILITY_HASH:
+            drifted_code = "base_or_capability_drifted"
+            drifted_detail = "能力隔离契约已升级，保留已有候选供比较，请重新发起新任务"
+        elif fp.get("book_order_digest"):
+            _, current_ordered = await _scope_volumes_and_chapters(service, scope)
+            if book_order_digest(current_ordered) != fp["book_order_digest"]:
+                drifted_code = "base_or_capability_drifted"
+                drifted_detail = "全书卷章顺序已变化，保留已有候选供比较，请重新发起新任务"
+
+    same_scope_secret_denied = bool(requires_secret and "secret" not in action_set)
+    return {
+        "legacy_unverified": False,
+        "requires_secret": requires_secret,
+        "same_scope_secret_denied": same_scope_secret_denied,
+        "revoked_commons_ids": sorted(set(revoked_commons_ids)),
+        "has_cross_scope_revocation": bool(revoked_commons_ids),
+        "drifted_code": drifted_code,
+        "drifted_detail": drifted_detail,
+    }
+
+
+async def audit_assessment_row(
+    service,
+    scope,
+    actions: set[str] | list[str],
+    row: Assessment,
+) -> tuple[bool, dict]:
+    """Real-time permission and cross-scope revocation gate for derived Assessment reads.
+
+    Returns `(visible, projected_report)`. Untraceable legacy reports default to redacting sensitive content.
+    """
+    action_set = set(actions)
+    report = row.report if isinstance(row.report, dict) else {}
+    prov = report.get("provenance") if isinstance(report.get("provenance"), dict) else None
+    job_id = report.get("job_id") or (prov.get("job_id") if prov else None)
+
+    if isinstance(job_id, str) and job_id:
+        job_row = await service.db.get(Job, job_id)
+        if job_row is not None and job_row.scope_id == scope.id:
+            if job_row.payload.get("requires_secret") and "secret" not in action_set:
+                return False, {}
+            audit = await audit_creation_job(service, scope, action_set, job_row, check_drift=False)
+            if audit["same_scope_secret_denied"]:
+                return False, {}
+            if audit["has_cross_scope_revocation"]:
+                return True, redact_assessment_report(
+                    report, reason="source_revoked", clipped_source_ids=audit["revoked_commons_ids"]
+                )
+            if audit["legacy_unverified"]:
+                return True, redact_assessment_report(report, reason="legacy_unverified")
+            return True, report
+
+    if prov is not None:
+        requires_secret = bool(report.get("requires_secret"))
+        same_entries: list[tuple[str, str | None]] = []
+        if prov.get("entity_id"):
+            same_entries.append((str(prov["entity_id"]), None))
+        elif row.entity_id:
+            same_entries.append((str(row.entity_id), None))
+        for key in ("same_scope_sources", "preceding_chapters"):
+            for item in prov.get(key) or []:
+                if isinstance(item, dict) and item.get("entity_id"):
+                    same_entries.append((str(item["entity_id"]), item.get("revision_id")))
+        seen: set[str] = set()
+        for eid, rev_id in same_entries:
+            if eid in seen:
+                continue
+            seen.add(eid)
+            _, sec, _ = await _entity_requires_secret_live(service, scope, eid, pinned_revision_id=rev_id)
+            requires_secret |= sec
+        if requires_secret and "secret" not in action_set:
+            return False, {}
+        revoked_ids: list[str] = []
+        for ref in prov.get("commons_refs") or []:
+            if not isinstance(ref, dict) or not ref.get("scope_id") or not ref.get("entity_id"):
+                continue
+            try:
+                await read_cross_scope_entity(
+                    service,
+                    {"allowed_actions": sorted(action_set)},
+                    ref["scope_id"],
+                    ref["entity_id"],
+                    revision_id=ref.get("revision_id"),
+                )
+            except DomainError:
+                revoked_ids.append(str(ref["entity_id"]))
+        if revoked_ids:
+            return True, redact_assessment_report(
+                report, reason="source_revoked", clipped_source_ids=revoked_ids
+            )
+        return True, report
+
+    # Untraceable legacy Assessment row (no job_id and no provenance): enforce live entity secret check,
+    # and hide sensitive report content by default.
+    requires_secret = bool(report.get("requires_secret", True))
+    if row.entity_id:
+        _, sec, _ = await _entity_requires_secret_live(service, scope, row.entity_id)
+        requires_secret |= sec
+    if requires_secret and "secret" not in action_set:
+        return False, {}
+    return True, redact_assessment_report(report, reason="untraceable_legacy_report")
+
+
 async def create_task(service, scope_id, value: CreationInput):
     scope, actions = await authorize(service.db, service.actor, scope_id, "assess", lock=True)
     if value.mode != "assess":
@@ -307,6 +1183,7 @@ async def create_task(service, scope_id, value: CreationInput):
             "selection",
             "选段边界超出当前正文",
         )
+        check_selection_not_in_secret_zone(target["text"], value.selection_start, value.selection_end)
     if value.stages:
         stored_outline = ""
         if target:
@@ -325,22 +1202,25 @@ async def create_task(service, scope_id, value: CreationInput):
         requires_secret |= bool(source_entity.get("secret"))
     for ref in value.commons_refs:
         # Read permission, including secret, is enforced by the same entity gate as this book.
-        commons_entity = await service.entity(ref.scope_id, ref.entity_id)
+        commons_entity = await read_cross_scope_entity(service, payload, ref.scope_id, ref.entity_id)
         requires_secret |= bool(commons_entity.get("secret"))
     payload.update(
         base_version=scope.version,
         policy_hash=POLICY_HASH,
+        capability_hash=CAPABILITY_HASH,
         expected=target["version"] if target else None,
         requires_secret=requires_secret,
         allowed_actions=sorted(actions),
         credential_id=getattr(service.actor, "_credential_id", None),
     )
+    frozen_inputs, packet_meta = await build_frozen_inputs(service, scope, payload, target=target)
     row = Job(
         scope_id=scope_id,
         actor_id=service.actor.id,
         kind="creation",
         payload=payload,
         progress={"stage": "prepare", "revisions": 0, "tokens": 0},
+        result={"frozen_inputs": frozen_inputs, "packet": packet_meta},
     )
     service.db.add(row)
     await service.db.flush()
@@ -368,6 +1248,27 @@ async def accept_task(service, scope_id, job_id, key, automatic=False):
         await service.db.get(Assessment, candidate["assessment_id"]) if candidate.get("assessment_id") else None
     )
     scope, actions = await authorize(service.db, service.actor, scope_id, "adopt")
+    audit = await audit_creation_job(service, scope, actions, row, check_drift=True)
+    require(
+        not audit["legacy_unverified"],
+        "legacy_unverifiable_inputs",
+        "该历史任务缺少可完整核实的冻结来源，禁止采用；请重新发起新任务",
+        409,
+    )
+    require(
+        not audit["same_scope_secret_denied"],
+        "forbidden",
+        "秘密内容权限已变化",
+        403,
+    )
+    require(
+        not audit["has_cross_scope_revocation"],
+        "source_revoked",
+        "跨范围引用权限已撤销，禁止采用衍生结果",
+        403,
+    )
+    if audit["drifted_code"]:
+        raise DomainError(audit["drifted_code"], audit["drifted_detail"] or "创作基线已变化", 409)
     require(
         scope.version == row.payload["base_version"],
         "version_conflict",
@@ -615,7 +1516,16 @@ async def accept_task(service, scope_id, job_id, key, automatic=False):
                 "data": extra_data,
             }
         )
-    allowed = set(row.result.get("packet", {}).get("entity_ids", [])) | {entity_id}
+    frozen_inputs = row.result.get("frozen_inputs") if isinstance(row.result, dict) else None
+    frozen_ids: set[str] = set()
+    if isinstance(frozen_inputs, dict):
+        for s in frozen_inputs.get("same_scope_sources") or []:
+            if isinstance(s, dict) and s.get("entity_id"):
+                frozen_ids.add(str(s["entity_id"]))
+        for p in frozen_inputs.get("preceding_chapters") or []:
+            if isinstance(p, dict) and p.get("entity_id"):
+                frozen_ids.add(str(p["entity_id"]))
+    allowed = set(row.result.get("packet", {}).get("entity_ids", [])) | frozen_ids | {entity_id}
     pending = []
     claim_rows = [] if plan_into_chapter else candidate.get("claims", [])[:100]
     for claim in claim_rows:
@@ -666,7 +1576,11 @@ async def accept_task(service, scope_id, job_id, key, automatic=False):
                 scheme=assessment.scheme,
                 policy_hash=assessment.policy_hash,
                 evaluator=assessment.evaluator,
-                report={**assessment.report, "applied_from": assessment.id},
+                report={
+                    **assessment.report,
+                    "applied_from": assessment.id,
+                    "job_id": (assessment.report or {}).get("job_id") or row.id,
+                },
                 score=assessment.score,
                 verdict=assessment.verdict,
             )

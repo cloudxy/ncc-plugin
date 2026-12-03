@@ -121,10 +121,19 @@ class CliArchitectureTest(unittest.TestCase):
                 row['actions'] = [action for action in row['actions'] if action.get('dest') != 'arc_stage']
             elif row['path'] == ['unit', 'open']:
                 row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'countdown', 'milestone', 'arc_ch'}]
-            elif row['path'] in (['promise', 'add'], ['promise', 'touch']):
-                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth'}]
+            elif row['path'] == ['promise']:
+                for action in row['actions']:
+                    if 'subparsers' in action:
+                        action['subparsers'] = [name for name in action['subparsers'] if name != 'verify']
+            elif row['path'] == ['promise', 'add']:
+                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth', 'planned'}]
+            elif row['path'] == ['promise', 'touch']:
+                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth', 'plant_ch'}]
+            elif row['path'] == ['promise', 'resolve']:
+                row['actions'] = [action for action in row['actions'] if action.get('dest') != 'plant_ch']
             elif row['path'] == ['promise', 'list']:
                 row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'show_truth'}]
+        data = [row for row in data if row['path'] != ['promise', 'verify']]
         extra_actions = {'plan', 'packet', 'ingest'}
         extra_options = {
             'index': {'config', 'accept_reindex'},

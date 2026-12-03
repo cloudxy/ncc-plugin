@@ -27,6 +27,12 @@ from ncc_shared.quality.policy import POLICY_HASH
 from ncc_shared.serialization import digest, jsonable, search_tokens
 
 
+_VOLUME_KINDS = frozenset({"volume", "卷"})
+_CHAPTER_KINDS = frozenset({"chapter", "章节"})
+_STRUCTURAL_ORDER_KINDS = tuple(_VOLUME_KINDS | _CHAPTER_KINDS)
+_FORESHADOW_KINDS = frozenset({"foreshadow", "伏笔", "暗线", "悬念"})
+
+
 def _is_ref_id_candidate(val: object) -> bool:
     return isinstance(val, str) and len(val) == 36 and val.count("-") == 4
 
@@ -757,6 +763,40 @@ class ChangeService(QueryService):
         pending_revisions: dict[str, dict] = {}
         flushed_revisions: dict[str, dict] = {}
         pending_name_facts: list[Fact] = []
+        book_order_to_chapter_id: dict[int, str] | None = None
+
+        async def _book_order_to_chapter_id() -> dict[int, str]:
+            nonlocal book_order_to_chapter_id
+            if book_order_to_chapter_id is not None:
+                return book_order_to_chapter_id
+            from ncc_data.domain.studio_catalog import ordered_book_chapters
+
+            rev_stmt = await self.revision_query(scope, as_of=as_of_baseline)
+            rows = (
+                await self.db.scalars(
+                    rev_stmt.where(
+                        Revision.body["kind"].astext.in_(_STRUCTURAL_ORDER_KINDS)
+                    )
+                )
+            ).all()
+            merged: dict[str, dict] = {}
+            for r in rows:
+                b = r.body
+                if not b.get("deleted"):
+                    merged[r.entity_id] = {**b, "id": r.entity_id}
+            for eid, cur in current_by_id.items():
+                if cur.get("kind") in _STRUCTURAL_ORDER_KINDS:
+                    if cur.get("deleted"):
+                        merged.pop(eid, None)
+                    else:
+                        merged[eid] = cur
+            vols = [v for v in merged.values() if v.get("kind") in _VOLUME_KINDS]
+            chs = [c for c in merged.values() if c.get("kind") in _CHAPTER_KINDS]
+            ordered = ordered_book_chapters(vols, chs)
+            book_order_to_chapter_id = {
+                int(c["book_order"]): str(c["id"]) for c in ordered if c.get("id")
+            }
+            return book_order_to_chapter_id
 
         def _stage_save_body(identity: Entity, body_val: dict) -> None:
             eid = identity.id
@@ -1015,6 +1055,35 @@ class ChangeService(QueryService):
                         body["data"].pop(key, None)
                 if action == "retire":
                     body["deleted"] = True
+                if (
+                    body["kind"] in _FORESHADOW_KINDS
+                    and action in {"create", "update"}
+                    and body["data"].get("plan_state") != "unknown"
+                    and body["data"].get("status") not in {"悬置", "待核"}
+                    and not body["data"].get("chapter_anchor_missing")
+                ):
+                    op_data = op.get("data") or {}
+                    op_unset = set(op.get("unset") or [])
+                    spec_props = definition.spec.get("properties", {})
+                    for num_key, id_key in (
+                        ("planted_chapter", "planted_chapter_id"),
+                        ("expected_chapter", "expected_chapter_id"),
+                    ):
+                        if id_key not in spec_props or id_key in op_data:
+                            continue
+                        if num_key in op_unset and num_key not in op_data:
+                            body["data"].pop(id_key, None)
+                        elif num_key in op_data:
+                            num_val = op_data.get(num_key)
+                            if isinstance(num_val, int) and not isinstance(num_val, bool) and num_val >= 1:
+                                seq_map = await _book_order_to_chapter_id()
+                                matched_id = seq_map.get(num_val)
+                                if matched_id:
+                                    body["data"][id_key] = matched_id
+                                else:
+                                    body["data"].pop(id_key, None)
+                            else:
+                                body["data"].pop(id_key, None)
                 require(
                     not body["secret"] or "secret" in actions, "secret_field", "无权创建或修改秘密内容", 403
                 )
@@ -1037,6 +1106,8 @@ class ChangeService(QueryService):
                     parent = await _fast_ref(parent_id, allow_secret=True)
                     parent_id = parent.get("data", {}).get("parent_id")
                 _stage_save_body(identity, body)
+                if body["kind"] in _STRUCTURAL_ORDER_KINDS:
+                    book_order_to_chapter_id = None
                 if action == "create" or body["name"] != previous["name"]:
                     pending_name_facts.append(
                         Fact(

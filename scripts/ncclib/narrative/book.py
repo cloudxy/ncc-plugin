@@ -5,7 +5,14 @@ import re
 import sys
 from pathlib import Path
 from ..foundation.core import (ARC_STAGES, MEMORY_DIR, MEMORY_ROLES, ARCS, CHAPTER_STATES, CHARACTER_REQUIRED, COLORS, CRAFT_EXCERPT, CRAFT_LIBRARY, DIRS, EVENTS, FACTS, FINALE_LIST, FINALE_REQUIRED, GATES, HAN, KNOWLEDGE, L, LEGACY_MOOD, LEVELS, MODES, NON_READER_TYPES, OLD_FORESHADOW, OPEN_STATES, PLANNED_GATES, PROMISES, READER_DATA, REVIEW_DIR, SCENE_DIR, SCHEMA, SEEDS, SIGNING_POINTS, STYLE_ANCHOR, STYLE_FP, TENSION, VOLUME_REVIEW_REQUIRED, as_int, chapter_file, copy_template, current_chapter, die, ensure_m3_fields, find_ch, han_words, ledger, length_band, load, load_cfg, min_decidable_of, next_id, now, open_unit, open_volume, parse_window, read_json, save, section, sha16, split_names, write_json)
-from .ledgers import chapter_touches, promise_due_soon, promise_overdue, promise_summary
+from .ledgers import (
+    chapter_touches,
+    promise_due_soon,
+    promise_needs_verify,
+    promise_overdue,
+    promise_plan_state,
+    promise_summary,
+)
 from ..assets.materials import material_cards, material_usage
 from .scenes import knowledge_ready, knowledge_rows, scene_ready
 from ..assets.learning import craft_entries, craft_pending, pref_note_book
@@ -197,7 +204,11 @@ def cmd_status(a):
     items = ledger(book_dir, PROMISES)["items"]
     cur = current_chapter(d)
     for p in items:
-        if promise_overdue(p, cur):
+        if promise_needs_verify(p):
+            print(f"  待核: {p['id']} [{p['type']}] {p['content']}（保留原值，已按未公开隔离；用 promise verify 核定）")
+        elif promise_plan_state(p) == "planned" and p.get("status") in OPEN_STATES:
+            print(f"  待埋: {p['id']} [{p['type']}] {p['content']}")
+        elif promise_overdue(p, cur):
             print(f"  逾期: {p['id']} [{p['type']}] {p['content']}")
         elif promise_due_soon(p, cur):
             print(f"  将到期: {p['id']} 暂定决策「{p['content']}」最晚第 {p['deadline']} 章")

@@ -65,9 +65,15 @@ def build_router(service):
         eid: str,
         as_of: int | None = None,
         include_deleted: bool = False,
+        role: str = "author",
+        chapter_id: str | None = None,
         svc: Service = Depends(service, scope="function"),
     ):
-        return await svc.entity(sid, eid, Query(as_of=as_of, include_deleted=include_deleted))
+        return await svc.entity(
+            sid,
+            eid,
+            Query(as_of=as_of, include_deleted=include_deleted, role=role, chapter_id=chapter_id),
+        )
 
     @router.get("/api/v1/scopes/{sid}/entities/{eid}/history")
     async def history(sid: str, eid: str, svc: Service = Depends(service, scope="function")):

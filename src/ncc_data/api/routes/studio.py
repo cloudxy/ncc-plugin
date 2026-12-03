@@ -20,8 +20,10 @@ from ncc_data.domain.studio_catalog import (
     catalog_payload,
     count_han_chars,
     foreshadow_lifecycle,
+    is_foreshadow_visible_at_cutoff,
     market_playbook,
     ordered_book_chapters,
+    resolve_foreshadow_chapters,
 )
 from ncc_data.persistence.models import Attachment, Audit, Definition, Receipt, Revision
 from ncc_shared.errors import DomainError, require
@@ -278,19 +280,18 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
     )
     all_structural_rows = (await svc.db.scalars(structural_stmt)).all()
 
-    book_orders = None
-    cutoff_order = None
-    if role != "author":
-        raw_vols, raw_chs = [], []
-        for r in all_structural_rows:
-            b = r.body or {}
-            entry = {"id": r.entity_id, "data": b.get("data") or {}}
-            if b.get("kind") in VOLUME_KINDS:
-                raw_vols.append(entry)
-            elif b.get("kind") in CHAPTER_KINDS:
-                raw_chs.append(entry)
-        book_orders = {c["id"]: c["book_order"] for c in ordered_book_chapters(raw_vols, raw_chs)}
-        cutoff_order = book_orders.get(chapter_id) if chapter_id else None
+    raw_vols, raw_chs = [], []
+    for r in all_structural_rows:
+        b = r.body or {}
+        entry = {"id": r.entity_id, "data": b.get("data") or {}, "text": b.get("text") or ""}
+        if b.get("kind") in VOLUME_KINDS:
+            raw_vols.append(entry)
+        elif b.get("kind") in CHAPTER_KINDS:
+            raw_chs.append(entry)
+    ordered_raw_chapters = ordered_book_chapters(raw_vols, raw_chs)
+    book_orders = {c["id"]: c["book_order"] for c in ordered_raw_chapters}
+    written_chapter_ids = {c["id"] for c in ordered_raw_chapters if (c.get("text") or "").strip()}
+    cutoff_order = book_orders.get(chapter_id) if (role != "author" and chapter_id) else None
 
     def_ids = {
         (r.body or {}).get("definition_id")
@@ -313,21 +314,25 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
         }
         try:
             projected = await svc.redact_with_definitions(
-                scope, actions, raw_obj, query, defs_by_id, book_orders=book_orders
+                scope,
+                actions,
+                raw_obj,
+                query,
+                defs_by_id,
+                book_orders=book_orders,
+                written_chapter_ids=written_chapter_ids,
             )
         except DomainError:
             continue
         kind_str = str(projected.get("kind") or "")
         pdata = projected.get("data") or {}
-        if role == "reader" and cutoff_order is not None and kind_str in FORESHADOW_KINDS:
-            f_status = str(pdata.get("status") or "").strip()
-            f_line = str(pdata.get("line_type") or "").strip()
-            p_ch = pdata.get("planted_chapter")
-            valid_planted = isinstance(p_ch, int) and not isinstance(p_ch, bool) and p_ch >= 1
-            if (
-                f_status in {"待埋设", "未埋设", "planned"}
-                or (isinstance(p_ch, int) and not isinstance(p_ch, bool) and (p_ch <= 0 or p_ch > cutoff_order))
-                or (f_line == "暗线" and not (valid_planted and p_ch <= cutoff_order))
+        if role != "author" and kind_str in FORESHADOW_KINDS:
+            if not is_foreshadow_visible_at_cutoff(
+                pdata,
+                cutoff_order,
+                book_orders=book_orders,
+                written_chapter_ids=written_chapter_ids,
+                role=role,
             ):
                 continue
         kind_counts[kind_str] = kind_counts.get(kind_str, 0) + 1
@@ -363,9 +368,23 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
         if item["kind"] not in FORESHADOW_KINDS:
             continue
         data = item["data"]
-        life = foreshadow_lifecycle(data, max_written)
+        resolved = resolve_foreshadow_chapters(
+            data, book_orders=book_orders, written_chapter_ids=written_chapter_ids
+        )
+        life = foreshadow_lifecycle(
+            data, max_written, book_orders=book_orders, written_chapter_ids=written_chapter_ids
+        )
         raw_strength = data.get("strength")
         strength = raw_strength if isinstance(raw_strength, int) and not isinstance(raw_strength, bool) else None
+        raw_plan_state = str(data.get("plan_state") or "").strip()
+        if resolved["chapter_anchor_missing"] or life["alert_state"] == "unknown":
+            effective_plan_state = "unknown"
+        elif raw_plan_state in {"planned", "planted", "unknown"}:
+            effective_plan_state = raw_plan_state
+        elif life["planted"] or life["alert_state"] == "resolved":
+            effective_plan_state = "planted"
+        else:
+            effective_plan_state = "planned"
         all_foreshadows.append(
             {
                 "id": item["id"],
@@ -374,9 +393,16 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
                 "kind": item["kind"],
                 "position": _position(data),
                 "status": data.get("status") or "",
+                "plan_state": effective_plan_state,
                 "line_type": data.get("line_type") or "",
-                "planted_chapter": data.get("planted_chapter"),
-                "expected_chapter": data.get("expected_chapter"),
+                "planted_chapter": resolved["planted_chapter"],
+                "expected_chapter": resolved["expected_chapter"],
+                "resolved_chapter": resolved["resolved_chapter"],
+                "planted_chapter_id": resolved["planted_chapter_id"],
+                "expected_chapter_id": resolved["expected_chapter_id"],
+                "resolved_chapter_id": resolved["resolved_chapter_id"],
+                "resolve_unverified": bool(data.get("resolve_unverified")),
+                "chapter_anchor_missing": bool(resolved["chapter_anchor_missing"]),
                 "text": item["text"] or "",
                 "strength": strength,
                 "secret_note": (data.get("secret_note") or "") if can_secret else "",
@@ -404,8 +430,11 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
         item for item in all_foreshadows if item["kind"] == "暗线" or item["line_type"] == "暗线"
     ]
     active_hidden = sum(1 for item in hidden_rows if item["planted"])
+    unknown_hidden = sum(1 for item in hidden_rows if item["alert_state"] == "unknown")
     planned_hidden = sum(
-        1 for item in hidden_rows if not item["planted"] and item["alert_state"] not in {"resolved", "dropped"}
+        1
+        for item in hidden_rows
+        if not item["planted"] and item["alert_state"] not in {"resolved", "dropped", "unknown"}
     )
     resolved_hidden = sum(1 for item in hidden_rows if item["alert_state"] == "resolved")
     dropped_hidden = sum(1 for item in hidden_rows if item["alert_state"] == "dropped")
@@ -415,6 +444,11 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
     planted_due_soon = sum(1 for item in all_foreshadows if item["planted"] and item["due_state"] == "due_soon")
     unplanted_due = sum(
         1 for item in all_foreshadows if not item["planted"] and item["due_state"] in {"due_soon", "overdue"}
+    )
+    unverified_count = sum(
+        1
+        for item in all_foreshadows
+        if item["alert_state"] == "unknown" or item["resolve_unverified"] or item["chapter_anchor_missing"]
     )
     resolved_count = sum(1 for item in all_foreshadows if item["alert_state"] == "resolved")
     dropped_count = sum(1 for item in all_foreshadows if item["alert_state"] == "dropped")
@@ -451,6 +485,7 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
                 "key_chapter_count": sum(1 for item in all_chapters if item["key_chapter"] is True),
                 "active_hidden_lines": active_hidden,
                 "planned_hidden_lines": planned_hidden,
+                "unknown_hidden_lines": unknown_hidden,
                 "resolved_hidden_lines": resolved_hidden,
                 "dropped_hidden_lines": dropped_hidden,
                 "hidden_line_cap_exceeded": active_hidden > 5,
@@ -459,6 +494,7 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
                 "planted_overdue_foreshadow_count": planted_overdue,
                 "planted_due_soon_foreshadow_count": planted_due_soon,
                 "unplanted_due_foreshadow_count": unplanted_due,
+                "unverified_foreshadow_count": unverified_count,
                 "resolved_foreshadow_count": resolved_count,
                 "dropped_foreshadow_count": dropped_count,
             },

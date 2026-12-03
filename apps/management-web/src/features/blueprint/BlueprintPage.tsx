@@ -411,6 +411,8 @@ export function BlueprintPage() {
       {view === "伏笔与明暗灰线" && overview.data ? (
         <ForeshadowBoard
           rows={overview.data.foreshadows}
+          chapters={overview.data.chapters}
+          pagination={overview.data.pagination}
           canEdit={canEdit}
           canSecret={scope.actions.includes("secret")}
           onChanged={() => {

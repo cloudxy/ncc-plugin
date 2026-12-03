@@ -26,7 +26,7 @@
 | 记忆与进化 | [记忆与自进化设计](designs/memory/memory-evolution-design.md) | 已实施（v3.0），留档设计依据 |
 | 创作前准备 | [准备设计](designs/preparation/preparation-design.md) | 已实施，留档设计依据 |
 | 小说数据底座与管理后台 | [PostgreSQL底座](designs/storage/postgresql-foundation.md)、[基础管理后台](designs/storage/management-console.md)、[创作自动化与AI评分](designs/storage/creation-automation.md)、[实施计划](designs/storage/implementation.md)、[小说创作工作台重构](designs/storage/novel-studio-overhaul.md) | v4底座与小说创作工作台（六大创作空间＋可拆合五工序AI协同）已落地 |
-| 写章与白金连载引擎 | [起点白金连载引擎与出品人工作流升级方案](designs/writing/platinum-upgrade.md) | 已落地并留档设计依据 |
+| 写章与白金连载引擎 | [起点白金连载引擎与出品人工作流升级方案](designs/writing/platinum-upgrade.md)、[AI小说助手能力闭环与创作工作流升级方案](designs/writing/ai-novel-assistant-upgrade.md) | 白金引擎已落地并留档；AI小说助手升级方案停在D1/D2候选待审 |
 
 ## 后续演进与持续验证事项
 
@@ -34,6 +34,7 @@
 
 | 事项 | 状态 | 公开设计或规范入口 |
 |---|---|---|
+| AI小说助手写手字节隔离、伏笔往返语义、12角色能力编译与门禁/评测闭环 | D1/D2方案候选与分切片计划已修订，待独立复审与作者拍板后按切片进入D3 | [AI小说助手能力闭环与创作工作流升级方案](designs/writing/ai-novel-assistant-upgrade.md) |
 | 真实作品规模下的自动定稿校准与留出集评估 | 试运行模式已就绪；正式校准需真实人工标注样本与留出验证 | [创作自动化与AI评分](designs/storage/creation-automation.md)、[数据后台指南](guides/data-console.md) |
 | 多宿主（Claude / Codex / Kimi / Grok / ZCode / DSH）新会话持续回归 | 静态清单与软链自检已纳入 `check_plugin.py`；跨宿主升级后按需做新会话冒烟 | [开发工作流](engineering/workflow.md) |
 | 大体量拆书与多书共用资产库的实书压测 | 分层拆书（L0–L3）与素材库治理已实现；超大规模书库性能按实际数据持续观察 | [拆书升级方案](designs/deconstruction/upgrade.md)、[准备设计](designs/preparation/preparation-design.md) |

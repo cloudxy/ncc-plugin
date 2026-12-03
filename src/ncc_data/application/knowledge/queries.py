@@ -379,7 +379,7 @@ class QueryService:
         body = await self.raw_entity(scope, entity_id, query.as_of)
         return await self.redact(scope, actions, body, query)
 
-    async def _book_chapter_orders(self, scope, as_of=None):
+    async def _book_chapter_context(self, scope, as_of=None):
         from ncc_data.domain.studio_catalog import ordered_book_chapters
 
         stmt = (await self.revision_query(scope, as_of)).where(
@@ -390,13 +390,19 @@ class QueryService:
         vols, chs = [], []
         for r in rows:
             b = r.body or {}
-            entry = {"id": r.entity_id, "data": b.get("data") or {}}
+            entry = {"id": r.entity_id, "data": b.get("data") or {}, "text": b.get("text") or ""}
             if b.get("kind") in {"volume", "卷"}:
                 vols.append(entry)
             else:
                 chs.append(entry)
         ordered = ordered_book_chapters(vols, chs)
-        return {c["id"]: c["book_order"] for c in ordered}
+        orders = {c["id"]: c["book_order"] for c in ordered}
+        written = {c["id"] for c in ordered if (c.get("text") or "").strip()}
+        return orders, written
+
+    async def _book_chapter_orders(self, scope, as_of=None):
+        orders, _ = await self._book_chapter_context(scope, as_of)
+        return orders
 
     async def redact(self, scope, actions, body, query):
         definition = await self.db.get(Definition, body["definition_id"])
@@ -405,8 +411,18 @@ class QueryService:
         )
 
     async def redact_with_definitions(
-        self, scope, actions, body, query, definitions_by_id=None, book_orders=None, cutoff_obj=None
+        self,
+        scope,
+        actions,
+        body,
+        query,
+        definitions_by_id=None,
+        book_orders=None,
+        cutoff_obj=None,
+        written_chapter_ids=None,
     ):
+        from ncc_data.domain.studio_catalog import is_foreshadow_visible_at_cutoff
+
         require(
             not body.get("secret") or ("secret" in actions and query.role == "author"),
             "not_found",
@@ -445,6 +461,27 @@ class QueryService:
                     ) <= safe_int_position(cutoff.get("data", {}).get("position"), -1)
                 require(
                     allowed_pos,
+                    "not_found",
+                    "当前视角不可访问",
+                    404,
+                )
+            elif body["kind"] in {"foreshadow", "伏笔", "悬念"}:
+                require(query.chapter_id is not None, "view_context", "受限文本视图必须指定叙述截止章节")
+                if book_orders is None or written_chapter_ids is None:
+                    orders, written = await self._book_chapter_context(scope, query.as_of)
+                    if book_orders is None:
+                        book_orders = orders
+                    if written_chapter_ids is None:
+                        written_chapter_ids = written
+                cutoff_order = book_orders.get(query.chapter_id)
+                require(
+                    is_foreshadow_visible_at_cutoff(
+                        body.get("data") or {},
+                        cutoff_order,
+                        book_orders=book_orders,
+                        written_chapter_ids=written_chapter_ids,
+                        role=query.role,
+                    ),
                     "not_found",
                     "当前视角不可访问",
                     404,
@@ -542,16 +579,37 @@ class QueryService:
             else:
                 raise DomainError("filter", "不支持的筛选运算符")
         book_orders = None
+        written_chapter_ids = None
         cutoff = None
         if query.role != "author":
+            from ncc_data.domain.studio_catalog import is_foreshadow_visible_at_cutoff
+
             statement = statement.where(
                 body["kind"].astext.not_in(["outline", "大纲", "细纲", "主线", "暗线"])
             )
             require(query.chapter_id is not None, "view_context", "受限查询必须指定叙述截止章节")
             cutoff = await self.raw_entity(scope, query.chapter_id, query.as_of)
             position = safe_int_position(cutoff.get("data", {}).get("position"), -1)
-            book_orders = await self._book_chapter_orders(scope, query.as_of)
+            book_orders, written_chapter_ids = await self._book_chapter_context(scope, query.as_of)
             cutoff_order = book_orders.get(query.chapter_id)
+            fs_stmt = (await self.revision_query(scope, query.as_of)).where(
+                Revision.body["deleted"].as_boolean().is_(False),
+                Revision.body["kind"].astext.in_(["foreshadow", "伏笔", "悬念"]),
+            )
+            fs_rows = (await self.db.scalars(fs_stmt)).all()
+            hidden_fs_ids = [
+                r.entity_id
+                for r in fs_rows
+                if not is_foreshadow_visible_at_cutoff(
+                    (r.body or {}).get("data") or {},
+                    cutoff_order,
+                    book_orders=book_orders,
+                    written_chapter_ids=written_chapter_ids,
+                    role=query.role,
+                )
+            ]
+            if hidden_fs_ids:
+                statement = statement.where(Revision.entity_id.not_in(hidden_fs_ids))
             if cutoff_order is not None:
                 allowed_ch_ids = [cid for cid, ord_no in book_orders.items() if ord_no <= cutoff_order]
                 is_ch = body["kind"].astext.in_(["chapter", "章节"])
@@ -621,7 +679,14 @@ class QueryService:
                 "content_hash": row.content_hash,
             }
             obj = await self.redact_with_definitions(
-                scope, actions, obj, query, defs_by_id, book_orders=book_orders, cutoff_obj=cutoff
+                scope,
+                actions,
+                obj,
+                query,
+                defs_by_id,
+                book_orders=book_orders,
+                cutoff_obj=cutoff,
+                written_chapter_ids=written_chapter_ids,
             )
             obj["text_preview"] = obj.pop("text", "")[:200]
             obj.pop("definition_spec", None)

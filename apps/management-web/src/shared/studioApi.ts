@@ -93,7 +93,7 @@ export type StudioOutline = {
 };
 
 export type ForeshadowAlertState =
-  "resolved" | "dropped" | "overdue" | "due_soon" | "active" | "planned";
+  "resolved" | "dropped" | "overdue" | "due_soon" | "active" | "planned" | "unknown";
 
 export type StudioForeshadow = {
   id: string;
@@ -102,12 +102,19 @@ export type StudioForeshadow = {
   kind: string;
   position: number;
   status: string;
+  plan_state?: "planned" | "planted" | "unknown";
   line_type: string;
   text?: string;
   strength?: number | null;
   secret_note?: string;
   planted_chapter?: number | null;
   expected_chapter?: number | null;
+  resolved_chapter?: number | null;
+  planted_chapter_id?: string | null;
+  expected_chapter_id?: string | null;
+  resolved_chapter_id?: string | null;
+  resolve_unverified?: boolean;
+  chapter_anchor_missing?: boolean;
   planted?: boolean;
   due_state?: "overdue" | "due_soon" | "none";
   alert_state: ForeshadowAlertState;
