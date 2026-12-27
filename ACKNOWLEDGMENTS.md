@@ -41,17 +41,6 @@ git clone https://github.com/mattpocock/skills.git /path/to/reference-projects/m
 
 这些命令仅为使用者按需执行的下载文本，本项目不执行批量下载。克隆当前默认分支获得的是下载时的版本，不等于 NCC 曾参考的版本；要复现某次设计，应依其记录选择对应 commit/tag，或核对记录中的文件指纹。若需要启用上游技能，再按上游自己的安装文档和本机宿主选择办理，下载说明不替使用者进行安装或改变项目配置。
 
-## 开发设计参考（2026-10-12）
-
-以下参考用于开发工作流的设计，已转化为 ncc-dev 开发入口、[本地流程规范](docs/engineering/workflow.md)与候选证据检查器。参考范围与取舍见[开发工作流设计](docs/designs/engineering/workflow.md)；本机所读技能的内容指纹见[方案审查记录](docs/designs/engineering/source-audit.md)。后者只记录来源阅读，未调用这些外部技能执行任务。
-
-| 项目与作者 | 具体参考 | NCC 的转化与取舍 | 来源依据 |
-|---|---|---|---|
-| [superpowers — Jesse Vincent / obra](https://github.com/obra/superpowers) | brainstorming 的意图澄清与任务分流，writing-plans 的可验收计划，verification 的证据纪律 | 分为探索、局部、结构三条路径；保留已有授权，按变更性质验证；不移植全部审批仪式 | 本机 brainstorming 内容指纹见审查记录；[上游 MIT 许可](https://github.com/obra/superpowers/blob/main/LICENSE) 于 2026-10-12 核对 |
-| [skills — Matt Pocock](https://github.com/mattpocock/skills) | codebase-design 的深模块与删除测试；grilling 的决定依赖；grill-with-docs 的讨论落档；to-spec 的上下文综合 | 按调用者所需知识评估接口，关键决定有依据，设计取舍留档；质询只进开发分支，不要求运行上游技能 | 本机相关文件指纹见审查记录；[上游 MIT 许可](https://github.com/mattpocock/skills/blob/main/LICENSE) 于 2026-10-12 核对 |
-
-这次设计未复制上述技能正文，也未建立对它们的运行调用。下面的创作机制出处保留原有来源说明；历史版本标签只表示当时参照范围，不表示上游当前版本或兼容承诺。
-
 ## 创作评分研究参考（2026-10-18）
 
 以下研究用于[创作自动化与AI内容评分候选设计](docs/designs/storage/creation-automation.md)，不表示现行技能已启用评分。参考论文的机制与限制，未复制正文、提示模板或代码，也未安装上游项目。
@@ -111,7 +100,7 @@ NCC 按自己的执行方式补充了单章串行回写、偏好滚动裁剪和�
 | 资产 | 落点 |
 |---|---|
 | 《小说拆分总纲 5.0》（作者自有方法论稿） | ncc-deconstruct 的字段口径；事件溯源台账；量纲定义；设定词典与底卡分级 |
-| [sdlc-workflow](https://github.com/cloudxy/sdlc-plugins)（作者自有相关项目） | 目录骨架、经理窗口＋角色帽、registry 唯一事实源、闸门与铁律文体、G-fresh 思想（→ reader/continuity 的 fresh 上下文）；2026-10-12 进一步参照其来源声明、原件与本地实现分离的组织方式，不引入其 vendor 安装与依赖管理 |
+| [sdlc-workflow](https://github.com/cloudxy/sdlc-plugins)（作者自有相关项目） | 目录骨架、经理窗口＋角色帽、registry 唯一事实源、闸门与铁律文体、G-fresh 思想（→ reader/continuity 的 fresh 上下文）；2026-12-26 进一步将本仓原内嵌通用软件工程角色与开发经验去重提炼回流 `sdlc-workflow`，本仓聚焦小说创作中心，见[聚焦小说创作中心的架构收敛方案](docs/designs/engineering/novel-center-focus.md) |
 | [VSC / video_wk](https://github.com/cloudxy/vsc-plugin)（作者自有相关项目） | 项目级接线、扁平开发现场；2026-10-12 参照其区分阅读参考与实际依赖、记录来源及使用方式的思想；NCC 采用文档引用，不引入其本地组件、锁文件与更新器 |
 | 主流网文工业流（黄金三章/存稿/日更/爽点节奏的大众共识） | 阶段主线、golden-three.md、连载节奏 |
 | novel_guide（作者自有创作笔记库） | 爽点通用结构（压迫→误判→吃亏→破口→反打→善后→新责任）是欠·挣·超·证的来源；卡文五问进卡文协议；v0.6：「12 代入感」「13 规避点」整理成判据（review-domains.md 的"代入感与规避点"、check_chapter.py 规避点告警、故事审的主角在场与章尾落点、人物卡标志细节、新手档推荐偏稳） |
@@ -157,7 +146,7 @@ NCC 按自己的执行方式补充了单章串行回写、偏好滚动裁剪和�
 
 | 项目 | 许可 | 借鉴 | 落点 |
 |---|---|---|---|
-| [superpowers](#开发设计参考2026-10-12) | MIT | brainstorming：一次一问、尽量给选择题、2–3 种方案且推荐在前 | guidance.md 第 3 步 |
+| [superpowers](https://github.com/obra/superpowers) | MIT | brainstorming：一次一问、尽量给选择题、2–3 种方案且推荐在前 | guidance.md 第 3 步 |
 | [github/spec-kit](https://github.com/github/spec-kit) | MIT | clarify：按影响排序、最多 5 问、"为什么要紧"、推荐项置顶、回答立即写回 | guidance.md 第 1–3、5 步 |
 | [bmad-code-org/BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) | 许可按所参考版本的原件核对 | 高级启发：选一种推理方法（事前复盘等）二次审视已有方案 | guidance.md 第 7 步 |
 | [zenstory-ai/oh-story-claudecode](https://github.com/zenstory-ai/oh-story-claudecode) | MIT | 候选真相带最晚可改章；作者真相与读者已知分开记录；一句话路由 | 暂定决策的 deadline、知情台账、一句话入口 |
@@ -187,12 +176,6 @@ NCC 按自己的执行方式补充了单章串行回写、偏好滚动裁剪和�
 按作者指定参考本机`hcdataspider/config/__init__.py`的项目路径定位、默认文件、环境覆盖、私有.env与合并方式（当日本地版本）。NCC采用Dynaconf管理配置，并以python-dotenv解析文件、兼容旧JSON转义；落点为`config/default/settings.toml`及`src/ncc_shared/configuration.py`。不复制参考项目业务配置或凭据，不引入其爬虫运行链。
 
 MCP采用[官方Python SDK](https://github.com/modelcontextprotocol/python-sdk)的stdio传输与工具声明，业务权限和变更沿用本项目Service。项目级Codex清单按[OpenAI官方MCP说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)生成。版本以`uv.lock`为准。
-
-## 工程专业技能方法参考（2026-10-19）
-
-本轮核对GOV.UK Service Manual的用户需要、用户故事与优先级，W3C WCAG 2.2和APG键盘实践、GOV.UK错误摘要，C4图层与ADR决策记录，以及PostgreSQL17官方约束、隔离/锁、事务只读、EXPLAIN、pg_dump/pg_restore文档。具体原页、适用版本与转化在四专业技能的references/sources.md；这些索引供查证，NCC的SOP/模板自行编写，未复制上游正文/组件/模板，也未引入其运行链或管理依赖。
-
-落点：[产品经理](skills/ncc-product-manager/SKILL.md)、[产品设计师](skills/ncc-product-designer/SKILL.md)、[架构师](skills/ncc-project-architect/SKILL.md)、[DBA](skills/ncc-dba/SKILL.md)。外部方法用于需求证据、交互规格、架构取舍与数据生命周期，不替代本项目已确定的配置、双库、授权及验证边界。参考在线版本于当日核对，不伪称上游commit或实际产品已达标。
 
 ## 白金连载引擎与全网创作框架吸收（2026-11-22）
 

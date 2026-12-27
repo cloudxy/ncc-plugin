@@ -10,6 +10,7 @@ from ncc_data.creation.isolation import (
     STAGE_ROLE_MAP,
     book_order_digest,
     check_selection_not_in_secret_zone,
+    is_chapter_target,
     redact_assessment_report,
     role_projection_for_target,
     strip_inline_secret_sections,
@@ -23,7 +24,6 @@ from ncc_data.persistence.models import (
     Audit,
     Calibration,
     Delegation,
-    Entity,
     Job,
     Revision,
     uid,
@@ -330,6 +330,20 @@ async def read_cross_scope_entity(service, payload, scope_id, entity_id, revisio
     return live
 
 
+def creation_scope_config_digest(scope_config: dict | None) -> str:
+    """Deterministic fingerprint of creation-affecting Scope.config sections."""
+    cfg = scope_config if isinstance(scope_config, dict) else {}
+    return digest(
+        {
+            "founding": cfg.get("founding") or cfg.get("studio_founding") or {},
+            "studio_market": cfg.get("studio_market") or {},
+            "studio_plight": cfg.get("studio_plight") or {},
+            "studio_units": cfg.get("studio_units") or [],
+            "studio_review": cfg.get("studio_review") or {},
+        }
+    )
+
+
 async def build_frozen_inputs(
     service,
     scope,
@@ -479,6 +493,7 @@ async def build_frozen_inputs(
         "fingerprints": {
             "base_version": scope.version,
             "book_order_digest": book_order_digest(ordered_chapters),
+            "scope_config_digest": creation_scope_config_digest(scope.config),
             "policy_hash": payload.get("policy_hash") or POLICY_HASH,
             "capability_hash": CAPABILITY_HASH,
             "role_profile_version": ISOLATION_CAPABILITY_VERSION,
@@ -792,6 +807,7 @@ async def reconstruct_verified_legacy_frozen_inputs(
         "fingerprints": {
             "base_version": payload.get("base_version"),
             "book_order_digest": book_order_digest(ordered_chapters),
+            "scope_config_digest": creation_scope_config_digest(scope.config),
             "policy_hash": payload.get("policy_hash") or POLICY_HASH,
             "capability_hash": CAPABILITY_HASH,
             "role_profile_version": ISOLATION_CAPABILITY_VERSION,
@@ -820,6 +836,7 @@ async def audit_creation_job(
     row: Job,
     *,
     check_drift: bool = False,
+    runtime_settings=None,
 ) -> dict:
     """Single source of truth for real-time job provenance, secret permission, cross-scope revocation, and drift checks."""
     action_set = set(actions)
@@ -1050,7 +1067,25 @@ async def audit_creation_job(
         elif fp.get("capability_hash") and fp.get("capability_hash") != CAPABILITY_HASH:
             drifted_code = "base_or_capability_drifted"
             drifted_detail = "能力隔离契约已升级，保留已有候选供比较，请重新发起新任务"
-        elif fp.get("book_order_digest"):
+        elif fp.get("scope_config_digest") and fp.get("scope_config_digest") != creation_scope_config_digest(
+            scope.config
+        ):
+            drifted_code = "base_or_capability_drifted"
+            drifted_detail = "范围创作配置（立书/市场/困境/单元/审评开关）已变化，保留已有候选供比较，请重新发起新任务"
+        elif runtime_settings is not None and isinstance(result.get("runtime_flags"), dict):
+            rf = result["runtime_flags"]
+            cur_rc = bool(getattr(runtime_settings, "role_compiler_enabled", True))
+            cur_ic = bool(getattr(runtime_settings, "independent_continuity", False))
+            if "role_compiler_enabled" in rf and bool(rf["role_compiler_enabled"]) != cur_rc:
+                drifted_code = "base_or_capability_drifted"
+                drifted_detail = "角色编译开关已变化，保留已有候选供比较，请重新发起新任务"
+            elif (
+                "independent_continuity_default" in rf
+                and bool(rf["independent_continuity_default"]) != cur_ic
+            ):
+                drifted_code = "base_or_capability_drifted"
+                drifted_detail = "独立连续性审评默认开关已变化，保留已有候选供比较，请重新发起新任务"
+        if drifted_code is None and fp.get("book_order_digest"):
             _, current_ordered = await _scope_volumes_and_chapters(service, scope)
             if book_order_digest(current_ordered) != fp["book_order_digest"]:
                 drifted_code = "base_or_capability_drifted"
@@ -1244,8 +1279,26 @@ async def accept_task(service, scope_id, job_id, key, automatic=False):
         "附加评价存在严重问题或缺证据，不能采用",
         409,
     )
+    cont_eval_meta = candidate.get("continuity_evaluation")
+    if isinstance(cont_eval_meta, dict):
+        cont_meta_hard = (
+            (cont_eval_meta.get("report") or {}).get("hard")
+            if isinstance(cont_eval_meta.get("report"), dict)
+            else cont_eval_meta.get("hard")
+        )
+        require(
+            cont_eval_meta.get("verdict") == "pass" and cont_meta_hard == "pass",
+            "hard_gate",
+            "连续性硬伤未通过或结论待核，不能采用",
+            409,
+        )
     assessment = (
         await service.db.get(Assessment, candidate["assessment_id"]) if candidate.get("assessment_id") else None
+    )
+    continuity_row = (
+        await service.db.get(Assessment, candidate["continuity_assessment_id"])
+        if candidate.get("continuity_assessment_id")
+        else None
     )
     scope, actions = await authorize(service.db, service.actor, scope_id, "adopt")
     audit = await audit_creation_job(service, scope, actions, row, check_drift=True)
@@ -1314,6 +1367,34 @@ async def accept_task(service, scope_id, job_id, key, automatic=False):
         require(
             assessment.content_hash == digest(candidate["text"]), "stale_assessment", "候选与评分版本不一致", 409
         )
+        requires_continuity = bool(
+            candidate.get("artifact") != "plan"
+            and (
+                candidate.get("continuity_assessment_id")
+                or candidate.get("continuity_evaluation")
+                or (
+                    row.payload.get("independent_continuity") is True
+                    and is_chapter_target(row.payload.get("kind"))
+                )
+            )
+        )
+        if requires_continuity:
+            cont_row_hard = (
+                ((continuity_row.report or {}).get("report") or {}).get("hard")
+                if continuity_row is not None and isinstance(continuity_row.report, dict)
+                else None
+            )
+            require(
+                continuity_row is not None
+                and continuity_row.scheme == "continuity"
+                and continuity_row.policy_hash == POLICY_HASH
+                and continuity_row.content_hash == digest(candidate["text"])
+                and continuity_row.verdict == "pass"
+                and cont_row_hard == "pass",
+                "hard_gate",
+                "连续性硬伤未通过或结论待核，不能采用",
+                409,
+            )
         if candidate.get("artifact") != "plan":
             if requires_second:
                 second_row = (
@@ -1565,6 +1646,26 @@ async def accept_task(service, scope_id, job_id, key, automatic=False):
         key,
         receipt_extra={"entity_id": entity_id},
     )
+    if continuity_row is not None:
+        service.db.add(
+            Assessment(
+                scope_id=scope_id,
+                actor_id=service.actor.id,
+                entity_id=entity_id,
+                content_hash=continuity_row.content_hash,
+                dependency_version=result["version"],
+                scheme=continuity_row.scheme,
+                policy_hash=continuity_row.policy_hash,
+                evaluator=continuity_row.evaluator,
+                report={
+                    **continuity_row.report,
+                    "applied_from": continuity_row.id,
+                    "job_id": (continuity_row.report or {}).get("job_id") or row.id,
+                },
+                score=None,
+                verdict=continuity_row.verdict,
+            )
+        )
     if assessment is not None:
         service.db.add(
             Assessment(

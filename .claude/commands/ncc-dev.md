@@ -1,1 +1,0 @@
-../../commands/ncc-dev.md

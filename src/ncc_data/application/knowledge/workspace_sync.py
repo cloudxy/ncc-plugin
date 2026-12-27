@@ -20,6 +20,10 @@ from ncc_shared.errors import require
 from ncc_shared.serialization import digest
 
 PROMISES_PATH = "06-台账/承诺台账.json"
+FACTS_PATH = "06-台账/知识台账.json"
+KNOWLEDGE_PATH = "06-台账/知情台账.json"
+EVENTS_PATH = "06-台账/状态事件.json"
+THREE_LEDGER_PATHS = (FACTS_PATH, KNOWLEDGE_PATH, EVENTS_PATH)
 OPLOG_PATH = ".ncc/操作日志.jsonl"
 MASTER_OUTLINE_PATH = "02-大纲/总纲.md"
 SCENE_DIR = "02-大纲/场景卡"
@@ -71,12 +75,14 @@ WORKSPACE_BOUNDARIES = {
         "章节细纲（CLI 场景卡/章纲 <-> 工作台 beat_outline；后台新增或非场景卡细纲输出至 02-大纲/章纲/ch-NNNN.md）",
         "总纲（02-大纲/总纲.md <-> 工作台 outline 实体）",
         "立书档案（书魂四问与弧光、类型主副契约与毒点、写作模式 <-> book.json；文风基准 <-> 03-文风/文风基准.md）",
+        "主角四维处境与处境历史（book.json plight/plight_history <-> Scope.config.studio_plight，按截止章隔离未来处境）",
+        "单元推进与倒计时（book.json units <-> Scope.config.studio_units，支持章节锚点重算与按截止章隔离）",
         "作品设定与资料卡（01-设定/人物卡、01-设定/类目/* 与核心设定文档 <-> /materials 实体，角色采访原件独立保留）",
         "伏笔与明暗灰线（06-台账/承诺台账.json <-> 工作台 伏笔 实体，里层真义入私有字段 secret_note）",
     ],
     "cli_file_only": [
-        "book.json 中的 plight 四维处境历史、units 倒计时与复盘门禁、chapter.length/mood/end 硬检细节",
-        "06-台账/知情台账.json、知识台账.json、状态事件.json 原件保留但不在看板投影为伏笔",
+        "book.json 中的 chapter.length/mood/end 硬检细节",
+        "06-台账/知情台账.json、知识台账.json、状态事件.json 保持文件权威，数据库与工作台仅提供受权限与章序约束的只读时序投影",
         "06-台账/承诺台账.json 中的暂定决策（内部流程项，不投影为读者向伏笔）",
     ],
     "studio_only": [
@@ -1597,3 +1603,816 @@ def collect_promise_operations(
     else:
         typed_foreshadows = len(promise_mapping)
     return ops, typed_foreshadows
+
+
+_PLIGHT_FIELDS = ("overhead", "peers", "shortfall", "leverage")
+
+
+def _normalize_plight_snapshot(
+    raw: dict | None,
+    *,
+    seq_to_chapter_id: dict[int, str] | None = None,
+) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for k in _PLIGHT_FIELDS:
+        val = str(raw.get(k) or "").strip()[:1000]
+        if val:
+            out[k] = val
+    since_ch = _pos_ch(raw.get("since_ch"))
+    until_ch = _pos_ch(raw.get("until_ch"))
+    if since_ch is not None:
+        out["since_ch"] = since_ch
+    if until_ch is not None:
+        out["until_ch"] = until_ch
+    since_id = _clean_id(raw.get("since_chapter_id"))
+    if not since_id and since_ch is not None and seq_to_chapter_id:
+        since_id = seq_to_chapter_id.get(since_ch)
+    if since_id:
+        out["since_chapter_id"] = since_id
+    until_id = _clean_id(raw.get("until_chapter_id"))
+    if not until_id and until_ch is not None and seq_to_chapter_id:
+        until_id = seq_to_chapter_id.get(until_ch)
+    if until_id:
+        out["until_chapter_id"] = until_id
+    return out
+
+
+def has_nonempty_plight(studio_plight: dict | None) -> bool:
+    if not isinstance(studio_plight, dict):
+        return False
+    cur = studio_plight.get("current")
+    hist = studio_plight.get("history")
+    return bool(
+        (isinstance(cur, dict) and any(cur.get(k) for k in _PLIGHT_FIELDS))
+        or (isinstance(hist, list) and len(hist) > 0)
+        or _pos_ch(studio_plight.get("cleared_ch")) is not None
+    )
+
+
+def extract_plight_from_book_state(
+    legacy: dict,
+    existing_plight: dict | None = None,
+    *,
+    seq_to_chapter_id: dict[int, str] | None = None,
+) -> dict:
+    """Extract book.json plight / plight_history / plight_cleared_ch into Scope.config['studio_plight']."""
+    raw_cur = legacy.get("plight") if isinstance(legacy.get("plight"), dict) else {}
+    cur = _normalize_plight_snapshot(raw_cur, seq_to_chapter_id=seq_to_chapter_id)
+    if not any(cur.get(k) for k in _PLIGHT_FIELDS):
+        cur = {}
+    history: list[dict] = []
+    for item in legacy.get("plight_history") or []:
+        snap = _normalize_plight_snapshot(item, seq_to_chapter_id=seq_to_chapter_id)
+        if any(snap.get(k) for k in _PLIGHT_FIELDS):
+            history.append(snap)
+    cleared_ch = _pos_ch(legacy.get("plight_cleared_ch"))
+    return {
+        "current": cur or None,
+        "history": history,
+        "cleared_ch": cleared_ch,
+    }
+
+
+def _resolve_plight_snapshot(
+    snap: dict | None,
+    *,
+    book_orders: dict[str, int] | None = None,
+) -> dict:
+    if not isinstance(snap, dict):
+        return {}
+    out: dict = {}
+    for k in _PLIGHT_FIELDS:
+        val = str(snap.get(k) or "").strip()
+        if val:
+            out[k] = val
+    since_id = _clean_id(snap.get("since_chapter_id"))
+    until_id = _clean_id(snap.get("until_chapter_id"))
+    since_ch = (
+        book_orders.get(since_id)
+        if (book_orders is not None and since_id and since_id in book_orders)
+        else _pos_ch(snap.get("since_ch"))
+    )
+    until_ch = (
+        book_orders.get(until_id)
+        if (book_orders is not None and until_id and until_id in book_orders)
+        else _pos_ch(snap.get("until_ch"))
+    )
+    if since_ch is not None:
+        out["since_ch"] = since_ch
+    if until_ch is not None:
+        out["until_ch"] = until_ch
+    if since_id:
+        out["since_chapter_id"] = since_id
+    if until_id:
+        out["until_chapter_id"] = until_id
+    return out
+
+
+def apply_plight_to_book_state(
+    state: dict,
+    studio_plight: dict | None,
+    *,
+    chapter_orders: dict[str, int] | None = None,
+) -> None:
+    """Project Scope.config['studio_plight'] cleanly back into book.json."""
+    if not isinstance(studio_plight, dict):
+        return
+    cur = _resolve_plight_snapshot(studio_plight.get("current"), book_orders=chapter_orders)
+    if any(cur.get(k) for k in _PLIGHT_FIELDS):
+        state["plight"] = cur
+    elif "plight" in state and "current" in studio_plight:
+        state.pop("plight", None)
+
+    raw_hist = studio_plight.get("history")
+    if isinstance(raw_hist, list):
+        hist_out = []
+        for item in raw_hist:
+            resolved = _resolve_plight_snapshot(item, book_orders=chapter_orders)
+            if any(resolved.get(k) for k in _PLIGHT_FIELDS):
+                hist_out.append(resolved)
+        if hist_out:
+            state["plight_history"] = hist_out
+        elif "plight_history" in state:
+            state.pop("plight_history", None)
+
+    cleared = _pos_ch(studio_plight.get("cleared_ch"))
+    if cleared is not None:
+        state["plight_cleared_ch"] = cleared
+    elif "plight_cleared_ch" in state and "cleared_ch" in studio_plight:
+        state.pop("plight_cleared_ch", None)
+
+
+def extract_units_from_book_state(
+    scope_id: str,
+    legacy: dict,
+    existing_units: list[dict] | None = None,
+    *,
+    seq_to_chapter_id: dict[int, str] | None = None,
+) -> list[dict]:
+    """Extract book.json units into Scope.config['studio_units'] with stable studio_id and chapter anchors."""
+    prev_by_id = {
+        str(u.get("id")): u for u in (existing_units or []) if isinstance(u, dict) and u.get("id")
+    }
+    out: list[dict] = []
+    for idx, raw in enumerate(legacy.get("units") or [], 1):
+        if not isinstance(raw, dict):
+            continue
+        uid_str = str(raw.get("id") or f"U{idx}").strip()[:32]
+        prev = prev_by_id.get(uid_str) or {}
+        studio_id = (
+            _clean_id(raw.get("studio_id"))
+            or _clean_id(prev.get("studio_id"))
+            or str(uuid5(NAMESPACE_URL, f"{scope_id}:unit:{uid_str}"))
+        )
+        start = _pos_ch(raw.get("start")) or 1
+        end = _pos_ch(raw.get("end"))
+        arc_ch = _pos_ch(raw.get("arc_ch"))
+        status = "closed" if str(raw.get("status") or "").strip() == "closed" else "open"
+        start_cid = _clean_id(raw.get("start_chapter_id")) or (
+            seq_to_chapter_id.get(start) if seq_to_chapter_id else None
+        )
+        end_cid = _clean_id(raw.get("end_chapter_id")) or (
+            seq_to_chapter_id.get(end) if (end is not None and seq_to_chapter_id) else None
+        )
+        arc_cid = _clean_id(raw.get("arc_chapter_id")) or (
+            seq_to_chapter_id.get(arc_ch) if (arc_ch is not None and seq_to_chapter_id) else None
+        )
+        entry: dict = {
+            "id": uid_str,
+            "studio_id": studio_id,
+            "start": start,
+            "end": end,
+            "title": str(raw.get("title") or "").strip()[:256],
+            "status": status,
+        }
+        for opt_key in ("countdown", "milestone", "opened_at", "closed_at"):
+            val = str(raw.get(opt_key) or "").strip()
+            if val:
+                entry[opt_key] = val[:500]
+        if arc_ch is not None:
+            entry["arc_ch"] = arc_ch
+        if start_cid:
+            entry["start_chapter_id"] = start_cid
+        if end_cid:
+            entry["end_chapter_id"] = end_cid
+        if arc_cid:
+            entry["arc_chapter_id"] = arc_cid
+        out.append(entry)
+    return out
+
+
+def _resolve_unit_item(
+    unit: dict,
+    *,
+    book_orders: dict[str, int] | None = None,
+) -> dict:
+    start_cid = _clean_id(unit.get("start_chapter_id"))
+    end_cid = _clean_id(unit.get("end_chapter_id"))
+    arc_cid = _clean_id(unit.get("arc_chapter_id"))
+    start = (
+        book_orders.get(start_cid)
+        if (book_orders is not None and start_cid and start_cid in book_orders)
+        else (_pos_ch(unit.get("start")) or 1)
+    )
+    end = (
+        book_orders.get(end_cid)
+        if (book_orders is not None and end_cid and end_cid in book_orders)
+        else _pos_ch(unit.get("end"))
+    )
+    arc_ch = (
+        book_orders.get(arc_cid)
+        if (book_orders is not None and arc_cid and arc_cid in book_orders)
+        else _pos_ch(unit.get("arc_ch"))
+    )
+    if end is not None and end < start:
+        end = start
+    if arc_ch is not None and arc_ch < start:
+        arc_ch = start
+    out: dict = {
+        "id": str(unit.get("id") or "U1"),
+        "studio_id": _clean_id(unit.get("studio_id")),
+        "start": start,
+        "end": end,
+        "title": str(unit.get("title") or ""),
+        "status": "closed" if unit.get("status") == "closed" else "open",
+    }
+    for opt_key in ("countdown", "milestone", "opened_at", "closed_at"):
+        if unit.get(opt_key):
+            out[opt_key] = unit[opt_key]
+    if arc_ch is not None:
+        out["arc_ch"] = arc_ch
+    if start_cid:
+        out["start_chapter_id"] = start_cid
+    if end_cid:
+        out["end_chapter_id"] = end_cid
+    if arc_cid:
+        out["arc_chapter_id"] = arc_cid
+    return out
+
+
+def apply_units_to_book_state(
+    state: dict,
+    studio_units: list[dict] | None,
+    *,
+    chapter_orders: dict[str, int] | None = None,
+) -> None:
+    """Project Scope.config['studio_units'] back into book.json['units'] with dynamic reorder resolution."""
+    if not isinstance(studio_units, list):
+        return
+    if not studio_units and not state.get("units"):
+        return
+    projected = [
+        _resolve_unit_item(u, book_orders=chapter_orders)
+        for u in studio_units
+        if isinstance(u, dict)
+    ]
+    state["units"] = projected
+
+
+def _strip_inline_secret_text(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _SECRET_SECTION_RE.sub("", text)
+    return cleaned.rstrip()
+
+
+_NAME_SECRET_SUFFIX_RE = re.compile(
+    r"(?:\s*[（(【\[][^（）()【】\[\]]*(?:作者秘密|秘密|剧透|真相|底牌|隐藏)[^（）()【】\[\]]*[）)\]】]|\s*//[^\n]*$)"
+)
+
+
+def expand_secret_entity_names(
+    raw_names: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None,
+) -> set[str]:
+    """Return both raw secret entity names and their public names stripped of secret suffixes."""
+    expanded: set[str] = set()
+    for raw in raw_names or ():
+        name = str(raw or "").strip()
+        if not name:
+            continue
+        expanded.add(name)
+        cleaned = name
+        while True:
+            nxt = _NAME_SECRET_SUFFIX_RE.sub("", cleaned).strip()
+            if nxt == cleaned:
+                break
+            cleaned = nxt
+        if cleaned:
+            expanded.add(cleaned)
+    return expanded
+
+
+def _reconcile_chapter_anchor(
+    ch_num: int | None,
+    ch_id: str | None,
+    *,
+    book_orders: dict[str, int],
+    seq_to_chapter_id: dict[int, str],
+) -> tuple[int | None, str | None]:
+    num = _pos_ch(ch_num)
+    cid = _clean_id(ch_id)
+    if num is not None:
+        if cid and book_orders.get(cid) == num:
+            return num, cid
+        return num, seq_to_chapter_id.get(num)
+    if cid and cid in book_orders:
+        return book_orders[cid], cid
+    return None, None
+
+
+def _reconcile_plight_snapshot_item(
+    raw: dict | None,
+    *,
+    book_orders: dict[str, int],
+    seq_to_chapter_id: dict[int, str],
+) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    for k in _PLIGHT_FIELDS:
+        out[k] = str(raw.get(k) or "").strip()[:1000]
+    since_ch, since_id = _reconcile_chapter_anchor(
+        raw.get("since_ch"),
+        raw.get("since_chapter_id"),
+        book_orders=book_orders,
+        seq_to_chapter_id=seq_to_chapter_id,
+    )
+    until_ch, until_id = _reconcile_chapter_anchor(
+        raw.get("until_ch"),
+        raw.get("until_chapter_id"),
+        book_orders=book_orders,
+        seq_to_chapter_id=seq_to_chapter_id,
+    )
+    if not any(out[k] for k in _PLIGHT_FIELDS) and since_ch is None and until_ch is None:
+        return None
+    out["since_ch"] = since_ch
+    out["until_ch"] = until_ch
+    out["since_chapter_id"] = since_id
+    out["until_chapter_id"] = until_id
+    return out
+
+
+def reconcile_studio_plight(
+    payload: dict | None,
+    *,
+    book_orders: dict[str, int],
+) -> dict:
+    """Reconcile Studio plight payload chapter numbers against live chapter UUID anchors."""
+    raw = payload if isinstance(payload, dict) else {}
+    seq_to_chapter_id = {order: cid for cid, order in book_orders.items()}
+    cur = _reconcile_plight_snapshot_item(
+        raw.get("current"),
+        book_orders=book_orders,
+        seq_to_chapter_id=seq_to_chapter_id,
+    )
+    history: list[dict] = []
+    for item in raw.get("history") or []:
+        rec = _reconcile_plight_snapshot_item(
+            item,
+            book_orders=book_orders,
+            seq_to_chapter_id=seq_to_chapter_id,
+        )
+        if rec is not None:
+            history.append(rec)
+    return {
+        "current": cur,
+        "history": history,
+        "cleared_ch": _pos_ch(raw.get("cleared_ch")),
+    }
+
+
+def reconcile_studio_units(
+    scope_id: str,
+    units: list[dict] | None,
+    existing_units: list[dict] | None = None,
+    *,
+    book_orders: dict[str, int],
+) -> list[dict]:
+    """Reconcile Studio units payload chapter numbers against live chapter UUID anchors and assign studio_id."""
+    seq_to_chapter_id = {order: cid for cid, order in book_orders.items()}
+    prev_by_id = {
+        str(u.get("id")): u
+        for u in (existing_units or [])
+        if isinstance(u, dict) and u.get("id")
+    }
+    out: list[dict] = []
+    for idx, raw in enumerate(units or [], 1):
+        if not isinstance(raw, dict):
+            continue
+        uid_str = str(raw.get("id") or f"U{idx}").strip()[:32]
+        prev = prev_by_id.get(uid_str) or {}
+        studio_id = (
+            _clean_id(raw.get("studio_id"))
+            or _clean_id(prev.get("studio_id"))
+            or str(uuid5(NAMESPACE_URL, f"{scope_id}:unit:{uid_str}"))
+        )
+        start_num, start_cid = _reconcile_chapter_anchor(
+            raw.get("start"),
+            raw.get("start_chapter_id"),
+            book_orders=book_orders,
+            seq_to_chapter_id=seq_to_chapter_id,
+        )
+        start = start_num or 1
+        if start_num is None:
+            start_cid = seq_to_chapter_id.get(start)
+        end, end_cid = _reconcile_chapter_anchor(
+            raw.get("end"),
+            raw.get("end_chapter_id"),
+            book_orders=book_orders,
+            seq_to_chapter_id=seq_to_chapter_id,
+        )
+        if end is not None and end < start:
+            end = start
+            end_cid = start_cid
+        arc_ch, arc_cid = _reconcile_chapter_anchor(
+            raw.get("arc_ch"),
+            raw.get("arc_chapter_id"),
+            book_orders=book_orders,
+            seq_to_chapter_id=seq_to_chapter_id,
+        )
+        if arc_ch is not None and arc_ch < start:
+            arc_ch = start
+            arc_cid = start_cid
+        entry: dict = {
+            "id": uid_str,
+            "studio_id": studio_id,
+            "start": start,
+            "end": end,
+            "title": str(raw.get("title") or "").strip()[:256],
+            "status": "closed" if str(raw.get("status") or "").strip() == "closed" else "open",
+            "countdown": str(raw.get("countdown") or "").strip()[:500],
+            "milestone": str(raw.get("milestone") or "").strip()[:500],
+            "arc_ch": arc_ch,
+            "start_chapter_id": start_cid,
+            "end_chapter_id": end_cid,
+            "arc_chapter_id": arc_cid,
+            "opened_at": _clean_id(raw.get("opened_at")),
+            "closed_at": _clean_id(raw.get("closed_at")),
+        }
+        out.append(entry)
+    return out
+
+
+def canonical_plight_digest(
+    studio_plight: dict | None,
+    *,
+    book_orders: dict[str, int] | None = None,
+) -> str:
+    """Canonical digest of plight fields as projected into book.json (anchor-independent)."""
+    state: dict = {}
+    apply_plight_to_book_state(state, studio_plight, chapter_orders=book_orders)
+
+    def _strip_anchors(snap: dict | None) -> dict:
+        if not isinstance(snap, dict):
+            return {}
+        return {
+            k: snap[k]
+            for k in (*_PLIGHT_FIELDS, "since_ch", "until_ch")
+            if k in snap and snap[k] not in (None, "")
+        }
+
+    norm = {
+        "plight": _strip_anchors(state.get("plight")),
+        "plight_history": [_strip_anchors(h) for h in (state.get("plight_history") or [])],
+        "plight_cleared_ch": state.get("plight_cleared_ch"),
+    }
+    return digest(norm)
+
+
+def canonical_units_digest(
+    studio_units: list[dict] | None,
+    *,
+    book_orders: dict[str, int] | None = None,
+) -> str:
+    """Canonical digest of story units as projected into book.json (anchor-independent)."""
+    state: dict = {}
+    apply_units_to_book_state(state, studio_units, chapter_orders=book_orders)
+    norm_units = []
+    for u in state.get("units") or []:
+        if not isinstance(u, dict):
+            continue
+        norm_units.append(
+            {
+                "id": str(u.get("id") or ""),
+                "start": u.get("start"),
+                "end": u.get("end"),
+                "title": str(u.get("title") or "").strip(),
+                "status": "closed" if u.get("status") == "closed" else "open",
+                "countdown": str(u.get("countdown") or "").strip(),
+                "milestone": str(u.get("milestone") or "").strip(),
+                "arc_ch": u.get("arc_ch"),
+            }
+        )
+    return digest(norm_units)
+
+
+def canonical_founding_digest(founding: dict | None) -> str:
+    """Canonical digest of founding configuration for stale CLI working-copy conflict checks."""
+    f = founding if isinstance(founding, dict) else {}
+    norm = {
+        "soul_question": str(f.get("soul_question") or "").strip(),
+        "soul_answer": str(f.get("soul_answer") or "").strip(),
+        "soul_injustice": str(f.get("soul_injustice") or "").strip(),
+        "soul_ending": str(f.get("soul_ending") or "").strip(),
+        "soul_arc": str(f.get("soul_arc") or "").strip(),
+        "soul_status": str(f.get("soul_status") or "").strip(),
+        "contract_main": str(f.get("contract_main") or "").strip(),
+        "contract_extras": [str(x).strip() for x in (f.get("contract_extras") or []) if str(x).strip()],
+        "contract_audience": str(f.get("contract_audience") or "").strip(),
+        "poison_lines": [str(x).strip() for x in (f.get("poison_lines") or []) if str(x).strip()],
+        "writing_mode": str(f.get("writing_mode") or "").strip(),
+        "style_anchor": str(f.get("style_anchor") or "").strip(),
+    }
+    return digest(norm)
+
+
+def record_studio_book_guard(
+    config: dict,
+    section: str,
+    old_digest: str,
+    new_digest: str,
+) -> None:
+    """Record pre-edit canonical digest so stale CLI commits cannot silently overwrite Studio edits."""
+    if old_digest == new_digest:
+        return
+    guard = dict(config.get("_studio_book_guard") or {})
+    sec = dict(guard.get(section) or {"stale": [], "current": None})
+    stale = [d for d in (sec.get("stale") or []) if isinstance(d, str) and d != new_digest]
+    if old_digest not in stale:
+        stale.append(old_digest)
+    sec["stale"] = stale[-16:]
+    sec["current"] = new_digest
+    guard[section] = sec
+    config["_studio_book_guard"] = guard
+
+
+def project_plight_for_view(
+    studio_plight: dict | None,
+    *,
+    role: str = "author",
+    cutoff_order: int | None = None,
+    book_orders: dict[str, int] | None = None,
+) -> dict:
+    """Temporal & role-scoped projection of protagonist four-dimensional plight.
+
+    Restricted roles (`writer`, `reader`, `continuity`) NEVER see plight entries with `since_ch > cutoff_order`.
+    """
+    raw = studio_plight if isinstance(studio_plight, dict) else {}
+    cur_resolved = _resolve_plight_snapshot(raw.get("current"), book_orders=book_orders)
+    hist_resolved = [
+        _resolve_plight_snapshot(h, book_orders=book_orders)
+        for h in (raw.get("history") or [])
+        if isinstance(h, dict)
+    ]
+    hist_resolved = [h for h in hist_resolved if any(h.get(k) for k in _PLIGHT_FIELDS)]
+    cur_has = any(cur_resolved.get(k) for k in _PLIGHT_FIELDS)
+
+    if role == "author" and cutoff_order is None:
+        return {
+            "current": cur_resolved if cur_has else None,
+            "history": hist_resolved,
+            "cleared_ch": _pos_ch(raw.get("cleared_ch")),
+        }
+
+    if cutoff_order is None:
+        return {"current": None, "history": [], "cleared_ch": None}
+
+    visible_history = [
+        h for h in hist_resolved if (h.get("since_ch") or 1) <= cutoff_order
+    ]
+    active = None
+    if cur_has:
+        since_val = cur_resolved.get("since_ch")
+        until_val = cur_resolved.get("until_ch")
+        if (since_val is None or since_val <= cutoff_order) and (
+            until_val is None or cutoff_order <= until_val
+        ):
+            active = cur_resolved
+    if active is None:
+        for h in reversed(visible_history):
+            h_since = h.get("since_ch") or 1
+            h_until = h.get("until_ch")
+            if h_since <= cutoff_order and (h_until is None or cutoff_order <= h_until):
+                active = h
+                break
+
+    if role in {"writer", "reader"} and isinstance(active, dict):
+        active = {
+            k: (_strip_inline_secret_text(v) if isinstance(v, str) else v)
+            for k, v in active.items()
+        }
+        visible_history = [
+            {k: (_strip_inline_secret_text(v) if isinstance(v, str) else v) for k, v in h.items()}
+            for h in visible_history
+        ]
+
+    return {
+        "current": active,
+        "history": visible_history,
+        "cleared_ch": None,
+    }
+
+
+def project_units_for_view(
+    studio_units: list[dict] | None,
+    *,
+    role: str = "author",
+    cutoff_order: int | None = None,
+    book_orders: dict[str, int] | None = None,
+) -> list[dict]:
+    """Temporal & role-scoped projection of story units.
+
+    Restricted views hide all future units (`start > cutoff_order`) and future closure/arc spoilers.
+    """
+    units = [
+        _resolve_unit_item(u, book_orders=book_orders)
+        for u in (studio_units or [])
+        if isinstance(u, dict)
+    ]
+    if role == "author" and cutoff_order is None:
+        return units
+    if cutoff_order is None:
+        return []
+    visible: list[dict] = []
+    for u in units:
+        if (u.get("start") or 1) > cutoff_order:
+            continue
+        item = dict(u)
+        if item.get("end") is not None and item["end"] > cutoff_order:
+            item["end"] = None
+            item["status"] = "open"
+            item.pop("closed_at", None)
+        if item.get("arc_ch") is not None and item["arc_ch"] > cutoff_order:
+            item.pop("arc_ch", None)
+            item.pop("arc_chapter_id", None)
+        if role in {"writer", "reader"}:
+            for tk in ("title", "countdown", "milestone"):
+                if isinstance(item.get(tk), str):
+                    item[tk] = _strip_inline_secret_text(item[tk])
+        visible.append(item)
+    return visible
+
+
+def project_three_ledgers_for_view(
+    raw_ledger_texts: dict[str, str] | None,
+    *,
+    role: str = "author",
+    actions: set[str] | frozenset[str] | list[str] | tuple[str, ...] = (),
+    cutoff_order: int | None = None,
+    secret_entity_names: set[str] | frozenset[str] | list[str] | tuple[str, ...] = (),
+) -> dict:
+    """Authorized read-only temporal projection of file-authoritative facts, knowledge, and state events.
+
+    Never mutates underlying files or database records; enforces `secret` permission and `cutoff_order`.
+    """
+    action_set = set(actions)
+    can_secret = "secret" in action_set
+    restricted_role = role in {"writer", "reader"}
+    if role != "author" and cutoff_order is None:
+        return {
+            "authority": "file_readonly_projection",
+            "cutoff_order": None,
+            "facts": [],
+            "knowledge": [],
+            "events": [],
+        }
+    secret_names = expand_secret_entity_names(secret_entity_names)
+    raw_map = raw_ledger_texts if isinstance(raw_ledger_texts, dict) else {}
+
+    def _load_doc(path: str, default: dict) -> dict:
+        text = raw_map.get(path)
+        if not isinstance(text, str) or not text.strip():
+            return default
+        try:
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else default
+        except ValueError:
+            return default
+
+    # 1. 知识台账 (06-台账/知识台账.json)
+    facts_doc = _load_doc(FACTS_PATH, {"facts": {}})
+    raw_facts = facts_doc.get("facts") if isinstance(facts_doc.get("facts"), dict) else {}
+    projected_facts: list[dict] = []
+    for key, entry in sorted(raw_facts.items()):
+        if not isinstance(entry, dict):
+            continue
+        if (not can_secret or restricted_role) and entry.get("secret"):
+            continue
+        ch = _pos_ch(entry.get("ch"))
+        selected = entry
+        if cutoff_order is not None and ch is not None and ch > cutoff_order:
+            hist = [
+                h
+                for h in (entry.get("history") or [])
+                if isinstance(h, dict) and (_pos_ch(h.get("ch")) or 1) <= cutoff_order
+            ]
+            if not hist:
+                continue
+            selected = hist[-1]
+            ch = _pos_ch(selected.get("ch"))
+        val = str(selected.get("value") or "")
+        src = str(selected.get("source") or "")
+        if restricted_role or not can_secret:
+            val = _strip_inline_secret_text(val)
+            src = _strip_inline_secret_text(src)
+        projected_facts.append(
+            {
+                "key": str(key),
+                "value": val,
+                "ch": ch,
+                "source": src,
+                "category": str(entry.get("category") or ""),
+                "verified": bool(src.strip()),
+            }
+        )
+
+    # 2. 知情台账 (06-台账/知情台账.json)
+    know_doc = _load_doc(KNOWLEDGE_PATH, {"items": []})
+    raw_know = know_doc.get("items") if isinstance(know_doc.get("items"), list) else []
+    projected_knowledge: list[dict] = []
+    for item in raw_know:
+        if not isinstance(item, dict):
+            continue
+        since_ch = _pos_ch(item.get("since_ch"))
+        if cutoff_order is not None and since_ch is not None and since_ch > cutoff_order:
+            continue
+        known_by = [str(x).strip() for x in (item.get("known_by") or []) if str(x).strip()]
+        unknown_to = [str(x).strip() for x in (item.get("unknown_to") or []) if str(x).strip()]
+        log_rows = [row for row in (item.get("log") or []) if isinstance(row, dict)]
+        if cutoff_order is not None and log_rows:
+            learned_at_or_before = {
+                str(row.get("who") or "").strip()
+                for row in log_rows
+                if (_pos_ch(row.get("ch")) or 1) <= cutoff_order and str(row.get("who") or "").strip()
+            }
+            learned_after = {
+                str(row.get("who") or "").strip()
+                for row in log_rows
+                if (_pos_ch(row.get("ch")) or 1) > cutoff_order and str(row.get("who") or "").strip()
+            }
+            reverted = learned_after - learned_at_or_before
+            if reverted:
+                known_by = [w for w in known_by if w not in reverted]
+                for w in sorted(reverted):
+                    if w not in unknown_to:
+                        unknown_to.append(w)
+        reader_knows = "读者" in known_by
+        is_secret_item = bool(item.get("secret")) or not reader_knows
+        if (not can_secret or restricted_role) and is_secret_item:
+            continue
+        fact_text = str(item.get("fact") or "")
+        if restricted_role or not can_secret:
+            fact_text = _strip_inline_secret_text(fact_text)
+        projected_knowledge.append(
+            {
+                "id": str(item.get("id") or ""),
+                "fact": fact_text,
+                "since_ch": since_ch,
+                "known_by": known_by,
+                "unknown_to": unknown_to,
+                "reader_knows": reader_knows,
+            }
+        )
+
+    # 3. 状态事件 (06-台账/状态事件.json)
+    events_doc = _load_doc(EVENTS_PATH, {"events": []})
+    raw_events = events_doc.get("events") if isinstance(events_doc.get("events"), list) else []
+    projected_events: list[dict] = []
+    for idx, ev in enumerate(raw_events, 1):
+        if not isinstance(ev, dict):
+            continue
+        ch = _pos_ch(ev.get("chapter"))
+        if cutoff_order is not None and ch is not None and ch > cutoff_order:
+            continue
+        entity_name = str(ev.get("entity") or "").strip()
+        if (not can_secret or restricted_role) and (
+            bool(ev.get("secret")) or (entity_name and entity_name in secret_names)
+        ):
+            continue
+        reason = str(ev.get("reason") or "")
+        evidence = str(ev.get("evidence") or "")
+        if restricted_role or not can_secret:
+            reason = _strip_inline_secret_text(reason)
+            evidence = _strip_inline_secret_text(evidence)
+        projected_events.append(
+            {
+                "event_id": str(ev.get("event_id") or f"EV-{idx:04d}"),
+                "entity": entity_name,
+                "chapter": ch,
+                "attribute": str(ev.get("attribute") or ""),
+                "old": str(ev.get("old") or ""),
+                "new": str(ev.get("new") or ""),
+                "reason": reason,
+                "evidence": evidence,
+            }
+        )
+
+    return {
+        "authority": "file_readonly_projection",
+        "cutoff_order": cutoff_order,
+        "facts": projected_facts,
+        "knowledge": projected_knowledge,
+        "events": projected_events,
+    }

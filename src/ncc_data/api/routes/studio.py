@@ -5,6 +5,17 @@ import re
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import func, select
 
+from ncc_data.application.knowledge.workspace_sync import (
+    canonical_founding_digest,
+    canonical_plight_digest,
+    canonical_units_digest,
+    project_plight_for_view,
+    project_three_ledgers_for_view,
+    project_units_for_view,
+    reconcile_studio_plight,
+    reconcile_studio_units,
+    record_studio_book_guard,
+)
 from ncc_data.application.security import authorize
 from ncc_data.application.service import Service
 from ncc_data.domain.contracts import (
@@ -13,7 +24,10 @@ from ncc_data.domain.contracts import (
     StudioFoundingInput,
     StudioMapConfigInput,
     StudioMarketConfigInput,
+    StudioPlightInput,
     StudioReorderInput,
+    StudioReviewConfigInput,
+    StudioUnitsInput,
 )
 from ncc_data.domain.studio_catalog import (
     CODEX_GROUPS,
@@ -183,7 +197,10 @@ def build_router(service):
         scope, _ = await authorize(svc.db, svc.actor, sid, "edit", lock=True)
         saved = value.model_dump(mode="json")
         config = dict(scope.config or {})
+        old_d = canonical_founding_digest(config.get("founding"))
+        new_d = canonical_founding_digest(saved)
         config["founding"] = saved
+        record_studio_book_guard(config, "founding", old_d, new_d)
         scope.config = config
         svc.db.add(
             Audit(
@@ -239,7 +256,180 @@ def build_router(service):
         await svc.db.flush()
         return {"map_config": saved}
 
+    @router.put("/api/v1/scopes/{sid}/studio/plight")
+    async def plight_config(
+        sid: str, value: StudioPlightInput, svc: Service = Depends(service, scope="function")
+    ):
+        scope, _ = await authorize(svc.db, svc.actor, sid, "edit", lock=True)
+        book_orders, _ = await _scope_book_orders(svc, scope)
+        saved = reconcile_studio_plight(value.model_dump(mode="json"), book_orders=book_orders)
+        config = dict(scope.config or {})
+        old_d = canonical_plight_digest(config.get("studio_plight"), book_orders=book_orders)
+        new_d = canonical_plight_digest(saved, book_orders=book_orders)
+        config["studio_plight"] = saved
+        record_studio_book_guard(config, "plight", old_d, new_d)
+        scope.config = config
+        svc.db.add(
+            Audit(
+                scope_id=scope.id,
+                actor_id=svc.actor.id,
+                action="studio.plight",
+                version=scope.version,
+                detail={
+                    "has_current": bool(saved.get("current")),
+                    "history_count": len(saved.get("history") or []),
+                },
+            )
+        )
+        await svc.db.flush()
+        return {"plight": saved}
+
+    @router.put("/api/v1/scopes/{sid}/studio/units")
+    async def units_config(
+        sid: str, value: StudioUnitsInput, svc: Service = Depends(service, scope="function")
+    ):
+        scope, _ = await authorize(svc.db, svc.actor, sid, "edit", lock=True)
+        book_orders, _ = await _scope_book_orders(svc, scope)
+        config = dict(scope.config or {})
+        saved = reconcile_studio_units(
+            scope.id,
+            [u.model_dump(mode="json") for u in value.units],
+            config.get("studio_units"),
+            book_orders=book_orders,
+        )
+        old_d = canonical_units_digest(config.get("studio_units"), book_orders=book_orders)
+        new_d = canonical_units_digest(saved, book_orders=book_orders)
+        config["studio_units"] = saved
+        record_studio_book_guard(config, "units", old_d, new_d)
+        scope.config = config
+        svc.db.add(
+            Audit(
+                scope_id=scope.id,
+                actor_id=svc.actor.id,
+                action="studio.units",
+                version=scope.version,
+                detail={"unit_count": len(saved)},
+            )
+        )
+        await svc.db.flush()
+        return {"units": saved}
+
+    @router.put("/api/v1/scopes/{sid}/studio/review-config")
+    async def review_config(
+        sid: str, value: StudioReviewConfigInput, svc: Service = Depends(service, scope="function")
+    ):
+        scope, _ = await authorize(svc.db, svc.actor, sid, "edit", lock=True)
+        saved = value.model_dump(mode="json")
+        config = dict(scope.config or {})
+        config["studio_review"] = saved
+        scope.config = config
+        svc.db.add(
+            Audit(
+                scope_id=scope.id,
+                actor_id=svc.actor.id,
+                action="studio.review_config",
+                version=scope.version,
+                detail=saved,
+            )
+        )
+        await svc.db.flush()
+        return {"review_config": saved}
+
+    @router.get("/api/v1/scopes/{sid}/studio/ledgers")
+    async def ledgers_projection(
+        sid: str,
+        role: str = "author",
+        chapter_id: str | None = None,
+        svc: Service = Depends(service, scope="function"),
+    ):
+        require(role in {"author", "writer", "reader"}, "role", "未知阅读视角")
+        scope, actions = await authorize(svc.db, svc.actor, sid, "read")
+        book_orders, _ = await _scope_book_orders(svc, scope, actions=actions, role=role)
+        cutoff_order = await _validate_restricted_cutoff_chapter(
+            svc, scope, actions, role=role, chapter_id=chapter_id, book_orders=book_orders
+        )
+        raw_ledgers, secret_names = await svc.load_three_ledgers_and_secrets(scope)
+        plight_view = project_plight_for_view(
+            (scope.config or {}).get("studio_plight"),
+            role=role,
+            cutoff_order=cutoff_order,
+            book_orders=book_orders,
+        )
+        units_view = project_units_for_view(
+            (scope.config or {}).get("studio_units"),
+            role=role,
+            cutoff_order=cutoff_order,
+            book_orders=book_orders,
+        )
+        three = project_three_ledgers_for_view(
+            raw_ledgers,
+            role=role,
+            actions=actions,
+            cutoff_order=cutoff_order,
+            secret_entity_names=secret_names,
+        )
+        return jsonable(
+            {
+                "view_context": {"role": role, "chapter_id": chapter_id, "cutoff_order": cutoff_order},
+                "plight": plight_view,
+                "units": units_view,
+                **three,
+            }
+        )
+
     return router
+
+
+async def _scope_book_orders(svc, scope, *, actions=None, role: str = "author") -> tuple[dict[str, int], set[str]]:
+    base = await svc.revision_query(scope)
+    active = base.where(Revision.body["deleted"].as_boolean().is_(False))
+    if actions is not None and ("secret" not in actions or role != "author"):
+        active = active.where(Revision.body["secret"].as_boolean().is_(False))
+    struct_stmt = active.where(
+        Revision.body["kind"].astext.in_(sorted(VOLUME_KINDS | CHAPTER_KINDS))
+    ).order_by(Revision.entity_id)
+    rows = (await svc.db.scalars(struct_stmt)).all()
+    raw_vols, raw_chs = [], []
+    for r in rows:
+        b = r.body or {}
+        entry = {"id": r.entity_id, "data": b.get("data") or {}, "text": b.get("text") or ""}
+        if b.get("kind") in VOLUME_KINDS:
+            raw_vols.append(entry)
+        elif b.get("kind") in CHAPTER_KINDS:
+            raw_chs.append(entry)
+    ordered = ordered_book_chapters(raw_vols, raw_chs)
+    book_orders = {c["id"]: c["book_order"] for c in ordered}
+    written_ids = {c["id"] for c in ordered if (c.get("text") or "").strip()}
+    return book_orders, written_ids
+
+
+async def _validate_restricted_cutoff_chapter(
+    svc,
+    scope,
+    actions,
+    *,
+    role: str,
+    chapter_id: str | None,
+    book_orders: dict[str, int],
+) -> int | None:
+    if role == "author":
+        return book_orders.get(chapter_id) if chapter_id else None
+    require(chapter_id is not None, "view_context", "受限查询必须指定叙述截止章节")
+    raw_ch = await svc.raw_entity(scope, chapter_id)
+    if raw_ch.get("deleted") or (raw_ch.get("secret") and "secret" not in actions):
+        raise DomainError("not_found", "对象不存在", 404)
+    if raw_ch.get("secret"):
+        raise DomainError("view_context", "受限视角不能以私密对象作为叙述截止章节", 400)
+    require(
+        raw_ch.get("kind") in CHAPTER_KINDS and chapter_id in book_orders,
+        "view_context",
+        "叙述截止对象必须是当前作品的有效章节",
+    )
+    return book_orders[chapter_id]
+
+
+async def _load_three_ledger_files_and_secrets(svc, scope) -> tuple[dict[str, str], set[str]]:
+    return await svc.load_three_ledgers_and_secrets(scope)
 
 
 def _position(data):
@@ -291,7 +481,9 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
     ordered_raw_chapters = ordered_book_chapters(raw_vols, raw_chs)
     book_orders = {c["id"]: c["book_order"] for c in ordered_raw_chapters}
     written_chapter_ids = {c["id"] for c in ordered_raw_chapters if (c.get("text") or "").strip()}
-    cutoff_order = book_orders.get(chapter_id) if (role != "author" and chapter_id) else None
+    cutoff_order = await _validate_restricted_cutoff_chapter(
+        svc, scope, actions, role=role, chapter_id=chapter_id, book_orders=book_orders
+    )
 
     def_ids = {
         (r.body or {}).get("definition_id")
@@ -455,6 +647,26 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
     total_chars = sum(item["char_count"] for item in all_chapters)
     total_non_ws = sum(item["non_whitespace_chars"] for item in all_chapters)
     chapter_count = len(all_chapters)
+    raw_ledgers, secret_names = await _load_three_ledger_files_and_secrets(svc, scope)
+    plight_view = project_plight_for_view(
+        (scope.config or {}).get("studio_plight"),
+        role=role,
+        cutoff_order=cutoff_order,
+        book_orders=book_orders,
+    )
+    units_view = project_units_for_view(
+        (scope.config or {}).get("studio_units"),
+        role=role,
+        cutoff_order=cutoff_order,
+        book_orders=book_orders,
+    )
+    ledgers_view = project_three_ledgers_for_view(
+        raw_ledgers,
+        role=role,
+        actions=actions,
+        cutoff_order=cutoff_order,
+        secret_entity_names=secret_names,
+    )
     scopes = await svc.scopes()
     return jsonable(
         {
@@ -466,6 +678,15 @@ async def _overview(svc, scope, actions, *, role="author", chapter_id=None, offs
             "market_config": (scope.config or {}).get("studio_market") or {},
             "map_config": (scope.config or {}).get("studio_map") or {},
             "founding": dict((scope.config or {}).get("founding") or {}),
+            "plight": plight_view,
+            "units": units_view,
+            "review_config": dict((scope.config or {}).get("studio_review") or {"independent_continuity": "off"}),
+            "ledger_summary": {
+                "authority": ledgers_view["authority"],
+                "facts_count": len(ledgers_view["facts"]),
+                "knowledge_count": len(ledgers_view["knowledge"]),
+                "events_count": len(ledgers_view["events"]),
+            },
             "view_context": {"role": role, "chapter_id": chapter_id},
             "pagination": {
                 "total_entities": total_entities,

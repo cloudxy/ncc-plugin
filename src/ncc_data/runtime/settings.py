@@ -10,6 +10,18 @@ from ncc_shared.http import validate_origin
 from ncc_shared.paths import project_root
 
 
+def _as_bool(value, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in {"1", "true", "yes", "on"}:
+            return True
+        if low in {"0", "false", "no", "off"}:
+            return False
+    return default
+
+
 def resolve_profile(values, profile=None) -> str:
     if profile is not None:
         if profile not in {"local", "production", "test"}:
@@ -39,6 +51,8 @@ class Settings:
     judge_model: str = ""
     second_judge_model: str = ""
     model_timeout: int = 120
+    role_compiler_enabled: bool = True
+    independent_continuity: bool = False
     pg_bin: str = ""
     config_file: Path | None = None
     profile: str = "local"
@@ -75,6 +89,8 @@ class Settings:
             writer_model=values.get("NCC_WRITER_MODEL", ""),
             judge_model=values.get("NCC_JUDGE_MODEL", ""),
             second_judge_model=values.get("NCC_SECOND_JUDGE_MODEL", ""),
+            role_compiler_enabled=_as_bool(values.get("NCC_ROLE_COMPILER_ENABLED", True), default=True),
+            independent_continuity=_as_bool(values.get("NCC_INDEPENDENT_CONTINUITY", False), default=False),
             pg_bin=values.get("NCC_PG_BIN", ""),
             config_file=Path(path) if path else None,
             profile=resolved,

@@ -8,6 +8,11 @@ from decimal import Decimal
 
 from sqlalchemy import and_, or_, select
 
+from ncc_data.application.knowledge.workspace_sync import (
+    project_plight_for_view,
+    project_three_ledgers_for_view,
+    project_units_for_view,
+)
 from ncc_data.application.model_settings import snapshot_model_route
 from ncc_data.application.security import authorize
 from ncc_data.application.service import Service
@@ -36,7 +41,7 @@ from ncc_data.creation.isolation import (
     verify_selection_baseline,
 )
 from ncc_data.creation.model_route import ensure_job_route, materialize_one, purpose_slot
-from ncc_data.creation.scoring import disagreement, evaluate
+from ncc_data.creation.scoring import disagreement, evaluate, evaluate_continuity
 from ncc_data.creation.worker_stages import (
     _append_draft_candidate,
     _append_judged_candidate,
@@ -48,7 +53,6 @@ from ncc_data.creation.worker_stages import (
     accept_task,
     audit_creation_job,
     begin_explicit_stage,
-    build_frozen_inputs,
     checked_delegation,
     create_task,
     explicit_transition,
@@ -70,7 +74,9 @@ from ncc_data.persistence.models import (
     uid,
     utcnow,
 )
+from ncc_shared.capabilities import match_domain_cards_for_role
 from ncc_shared.errors import DomainError, require
+from ncc_shared.quality.mechanical import run_mechanical_precheck
 from ncc_shared.quality.policy import POLICY, POLICY_HASH
 from ncc_shared.serialization import digest
 
@@ -484,6 +490,96 @@ class Worker:
 
         return model_sources, clipped, stats
 
+    def _should_run_independent_continuity(
+        self,
+        row,
+        scope_config: dict | None,
+        *,
+        target_kind: str,
+        cutoff_order: int | None,
+        is_key_chapter: bool,
+        has_payoff: bool,
+    ) -> bool:
+        if not is_chapter_target(target_kind):
+            return False
+        explicit = (row.payload or {}).get("independent_continuity")
+        if explicit is True:
+            return True
+        if explicit is False:
+            return False
+        review_cfg = (scope_config or {}).get("studio_review") if isinstance(scope_config, dict) else None
+        mode = str((review_cfg or {}).get("independent_continuity") or "off").strip().lower()
+        if mode == "always":
+            return True
+        if mode == "auto":
+            return bool(
+                (cutoff_order is not None and cutoff_order <= 3)
+                or is_key_chapter
+                or has_payoff
+            )
+        return bool(getattr(self.settings, "independent_continuity", False))
+
+    async def _load_stage_ledger_context(
+        self,
+        service,
+        scope,
+        actions,
+        *,
+        stage: str,
+        cutoff_order: int | None,
+        book_orders: dict[str, int],
+    ) -> dict:
+        """Build authorized temporal context (contract, plight, units, three ledgers) for planning/review stages."""
+        if stage in RESTRICTED_PROSE_STAGES:
+            return {}
+        cfg = scope.config if isinstance(scope.config, dict) else {}
+        ctx: dict = {}
+        founding = cfg.get("founding") or cfg.get("studio_founding")
+        if isinstance(founding, dict):
+            contract_ctx: dict = {}
+            for k in ("contract_main", "contract_extras", "contract_audience", "poison_lines"):
+                v = founding.get(k)
+                if v:
+                    contract_ctx[k] = copy.deepcopy(v)
+            if contract_ctx:
+                ctx["contract_context"] = contract_ctx
+
+        view_role = "author" if stage in {"plan", "judge_plan"} else "continuity"
+        plight_view = project_plight_for_view(
+            cfg.get("studio_plight"),
+            role=view_role,
+            cutoff_order=cutoff_order,
+            book_orders=book_orders,
+        )
+        if plight_view.get("current"):
+            ctx["plight_context"] = plight_view["current"]
+
+        units_view = project_units_for_view(
+            cfg.get("studio_units"),
+            role=view_role,
+            cutoff_order=cutoff_order,
+            book_orders=book_orders,
+        )
+        if units_view:
+            ctx["unit_context"] = units_view[-1]
+
+        raw_ledgers, secret_names = await service.load_three_ledgers_and_secrets(scope)
+        if raw_ledgers:
+            projected = project_three_ledgers_for_view(
+                raw_ledgers,
+                role=view_role,
+                actions=actions,
+                cutoff_order=cutoff_order,
+                secret_entity_names=secret_names,
+            )
+            if projected["facts"] or projected["knowledge"] or projected["events"]:
+                ctx["ledger_context"] = {
+                    "facts": projected["facts"][:30],
+                    "knowledge": projected["knowledge"][:20],
+                    "events": projected["events"][-20:],
+                }
+        return ctx
+
     async def _read_pinned_target(self, service, scope, frozen: dict) -> tuple[dict | None, str]:
         """Read immutable pinned target revision from DB and verify content_hash (+ selection_sha256)."""
         t_meta = frozen.get("target")
@@ -523,7 +619,9 @@ class Worker:
                     row.scope_id,
                     "assess" if row.payload.get("mode") == "assess" else "edit",
                 )
-                audit = await audit_creation_job(service, scope, actions, row, check_drift=True)
+                audit = await audit_creation_job(
+                    service, scope, actions, row, check_drift=True, runtime_settings=self.settings
+                )
                 require(
                     not audit["legacy_unverified"],
                     "legacy_unverifiable_inputs",
@@ -555,6 +653,13 @@ class Worker:
                 if "model_route" not in result:
                     result["model_route"] = await snapshot_model_route(db, self.settings)
                 result["model_route"] = ensure_job_route(result["model_route"])
+                if "runtime_flags" not in result:
+                    result["runtime_flags"] = {
+                        "role_compiler_enabled": bool(getattr(self.settings, "role_compiler_enabled", True)),
+                        "independent_continuity_default": bool(
+                            getattr(self.settings, "independent_continuity", False)
+                        ),
+                    }
                 if "frozen_inputs" not in result:
                     frozen, packet_meta = await reconstruct_verified_legacy_frozen_inputs(
                         service, scope, row.payload, result.get("packet"), model_route=result["model_route"]
@@ -647,6 +752,9 @@ class Worker:
                         prev_cand["evaluation"] = None
                         prev_cand.pop("second_evaluation", None)
                         prev_cand.pop("revision_evaluation", None)
+                        prev_cand.pop("continuity_evaluation", None)
+                        prev_cand.pop("continuity_assessment_id", None)
+                        result.pop("pending_continuity", None)
                         result["revision_prior_evaluation"] = None
                         explicit_stages = row.payload.get("stages") or []
                         if not explicit_stages or "judge" in explicit_stages:
@@ -724,6 +832,15 @@ class Worker:
                     future_outline_texts=future_outline_texts,
                 )
 
+                role_compiler_on = bool(getattr(self.settings, "role_compiler_enabled", True))
+                founding_cfg = (
+                    (scope.config.get("founding") or scope.config.get("studio_founding") or {})
+                    if isinstance(scope.config, dict)
+                    else {}
+                )
+                contract_main_text = str(founding_cfg.get("contract_main") or "") if isinstance(founding_cfg, dict) else ""
+                reviewer_pg_in = raw_pg or ({"playbook": playbook_obj} if isinstance(playbook_obj, dict) else {})
+
                 if stage in {"plan", "write", "revise"}:
                     purpose = stage
                     safe_name = row.payload["name"]
@@ -757,8 +874,9 @@ class Worker:
                         "sources": model_sources,
                         "properties": sanitize_properties_for_stage(spec_props, stage=stage),
                     }
+                    stage_pg_source = reviewer_pg_in if (stage == "plan" and role_compiler_on) else raw_pg
                     stage_pg = sanitize_producer_guidance_for_stage(
-                        raw_pg, stage=stage, scope_config=scope.config
+                        stage_pg_source, stage=stage, scope_config=scope.config
                     )
                     if stage_pg:
                         packet["producer_guidance"] = stage_pg
@@ -787,9 +905,18 @@ class Worker:
                             else:
                                 packet["current"], _ = strip_inline_secret_sections(prev_text)
                             ev_report = (prev_cand.get("evaluation") or {}).get("report") or {}
+                            cont_report = (prev_cand.get("continuity_evaluation") or {}).get("report") or {}
+                            merged_suggestions = [
+                                *(cont_report.get("suggestions") or []),
+                                *(ev_report.get("suggestions") or []),
+                            ]
+                            merged_observations = [
+                                *(cont_report.get("observations") or []),
+                                *(ev_report.get("observations") or []),
+                            ]
                             directives = sanitize_revision_directives(
-                                ev_report.get("suggestions"),
-                                ev_report.get("observations"),
+                                merged_suggestions,
+                                merged_observations,
                             )
                             packet["revision_directives"] = directives
                             result["revision_before"] = prev_text
@@ -818,8 +945,38 @@ class Worker:
                             result["revision_prior_evaluation"] = None
                     if row.payload.get("selection_start") is not None:
                         packet["scope"] = "仅返回选中段落的新文本；上下文只用于保持衔接"
+                    if stage == "plan":
+                        plan_ctx = await self._load_stage_ledger_context(
+                            service,
+                            scope,
+                            actions,
+                            stage=stage,
+                            cutoff_order=cutoff_order,
+                            book_orders=book_orders,
+                        )
+                        for ck in ("plight_context", "unit_context", "ledger_context"):
+                            if ck in plan_ctx:
+                                packet[ck] = plan_ctx[ck]
+                        if role_compiler_on:
+                            plan_corpus = "\n".join(
+                                filter(
+                                    None,
+                                    [
+                                        safe_objective,
+                                        row.payload.get("beat_outline") or "",
+                                        contract_main_text,
+                                        current_for_model[:2000],
+                                    ],
+                                )
+                            )
+                            matched_cards = match_domain_cards_for_role("outliner", plan_corpus)
+                            if matched_cards:
+                                packet["domain_cards"] = matched_cards
+                    gate_stage = stage
+                    active_substage = None
                 elif stage == "judge_plan":
-                    purpose, scheme = "judge", "P2"
+                    purpose = "judge_plan" if isinstance(self.provider, ChatProvider) else "judge"
+                    scheme = "P2"
                     packet = {
                         "objective": row.payload["objective"],
                         "content": result["plan"]["text"],
@@ -827,52 +984,193 @@ class Worker:
                         "rubric": POLICY["profiles"][scheme],
                         "scale": "0无有效完成;3基本可用;4良好;5有锚定依据的突出表现",
                     }
+                    jp_ctx = await self._load_stage_ledger_context(
+                        service,
+                        scope,
+                        actions,
+                        stage=stage,
+                        cutoff_order=cutoff_order,
+                        book_orders=book_orders,
+                    )
+                    packet.update(jp_ctx)
+                    if role_compiler_on:
+                        jp_pg = sanitize_producer_guidance_for_stage(
+                            reviewer_pg_in, stage="judge_plan", scope_config=scope.config
+                        )
+                        if jp_pg and jp_pg.get("playbook"):
+                            packet["playbook_context"] = jp_pg["playbook"]
+                        jp_corpus = "\n".join(
+                            filter(
+                                None,
+                                [
+                                    row.payload.get("objective") or "",
+                                    result["plan"].get("text") or "",
+                                    contract_main_text,
+                                ],
+                            )
+                        )
+                        matched_cards = match_domain_cards_for_role("story-editor", jp_corpus)
+                        if matched_cards:
+                            packet["domain_cards"] = matched_cards
+                    gate_stage = stage
+                    active_substage = "judge_plan"
                 else:
-                    purpose = "judge_secondary" if stage == "judge_second" else "judge"
-                    if stage == "judge_revision":
-                        scheme = "P5"
                     judge_objective, _ = strip_inline_secret_sections(row.payload["objective"])
                     judge_content, _ = strip_inline_secret_sections(result["draft"]["text"])
-                    packet = {
-                        "objective": judge_objective,
-                        "content": judge_content,
-                        "sources": sources,
-                        "rubric": POLICY["profiles"][scheme],
-                        "scale": "0无有效完成;3基本可用;4良好;5有锚定依据的突出表现",
-                    }
-                    if stage == "judge_revision":
-                        judge_before, _ = strip_inline_secret_sections(
-                            result.get("revision_before", original_target_text)
+                    draft_hash = digest(result["draft"]["text"])
+                    mech_band = None
+                    if is_chapter_target(target_kind):
+                        mkt_cfg = (scope.config or {}).get("studio_market") or {}
+                        lo_w = mkt_cfg.get("target_min_words") if isinstance(mkt_cfg, dict) else None
+                        hi_w = mkt_cfg.get("target_max_words") if isinstance(mkt_cfg, dict) else None
+                        if isinstance(lo_w, int) and isinstance(hi_w, int) and 0 < lo_w <= hi_w:
+                            mech_band = [lo_w, hi_w]
+                        elif isinstance(playbook_obj, dict) and isinstance(playbook_obj.get("target_words_band"), list):
+                            mech_band = list(playbook_obj["target_words_band"])
+                    mech_report = None
+                    if stage == "judge" and is_chapter_target(target_kind):
+                        progress["substage"] = "mechanical_precheck"
+                        mech_report = run_mechanical_precheck(judge_content, target_band=mech_band)
+                        result["mechanical_precheck"] = mech_report
+
+                    is_key_ch = bool(((pinned_target or {}).get("data") or {}).get("key_chapter"))
+                    run_cont = stage == "judge" and self._should_run_independent_continuity(
+                        row,
+                        scope.config,
+                        target_kind=target_kind,
+                        cutoff_order=cutoff_order,
+                        is_key_chapter=is_key_ch,
+                        has_payoff=bool(canaries.get("allowed_reveal_ids")),
+                    )
+                    pending_cont = result.get("pending_continuity")
+                    has_fresh_cont = (
+                        isinstance(pending_cont, dict)
+                        and pending_cont.get("content_hash") == draft_hash
+                        and bool(pending_cont.get("assessment_id"))
+                    )
+                    if run_cont and not has_fresh_cont:
+                        purpose = "judge_continuity"
+                        gate_stage = "judge_continuity"
+                        active_substage = "judge_continuity"
+                        packet = {
+                            "objective": judge_objective,
+                            "content": judge_content,
+                            "sources": sources,
+                            "role": "continuity",
+                        }
+                        if result.get("plan") and result["plan"].get("text"):
+                            packet["scene_plan"] = strip_inline_secret_sections(result["plan"]["text"])[0]
+                        elif result["packet"].get("scene_plan"):
+                            packet["scene_plan"] = strip_inline_secret_sections(result["packet"]["scene_plan"])[0]
+                        if mech_report is not None:
+                            packet["mechanical_precheck"] = mech_report
+                        cont_ctx = await self._load_stage_ledger_context(
+                            service,
+                            scope,
+                            actions,
+                            stage="judge_continuity",
+                            cutoff_order=cutoff_order,
+                            book_orders=book_orders,
                         )
-                        raw_prior = result.get("revision_prior_evaluation")
-                        if is_isolated_evaluation_verified(raw_prior, expected_sources_digest=digest(sources)):
-                            safe_prior_issues = raw_prior
-                        else:
-                            # Never inherit unverified pre-isolation/legacy judge reports into judge_revision.
-                            safe_prior_issues = None
-                            if raw_prior is not None:
-                                result["revision_prior_evaluation"] = None
-                        packet.update(
-                            before=judge_before,
-                            requested_scope=row.payload.get("selection_start"),
-                            prior_issues=safe_prior_issues,
-                        )
+                        packet.update(cont_ctx)
+                        if role_compiler_on:
+                            cont_pg = sanitize_producer_guidance_for_stage(
+                                reviewer_pg_in, stage="judge_continuity", scope_config=scope.config
+                            )
+                            if cont_pg and cont_pg.get("playbook"):
+                                packet["playbook_context"] = cont_pg["playbook"]
+                            cont_corpus = "\n".join(
+                                filter(
+                                    None,
+                                    [
+                                        judge_objective,
+                                        judge_content[:4000],
+                                        contract_main_text,
+                                    ],
+                                )
+                            )
+                            matched_cards = match_domain_cards_for_role("continuity", cont_corpus)
+                            if matched_cards:
+                                packet["domain_cards"] = matched_cards
+                    else:
+                        purpose = "judge_secondary" if stage == "judge_second" else "judge"
+                        gate_stage = stage
+                        active_substage = "judge_pulse" if (stage == "judge" and run_cont) else stage
+                        if stage == "judge_revision":
+                            scheme = "P5"
+                        packet = {
+                            "objective": judge_objective,
+                            "content": judge_content,
+                            "sources": sources,
+                            "rubric": POLICY["profiles"][scheme],
+                            "scale": "0无有效完成;3基本可用;4良好;5有锚定依据的突出表现",
+                        }
+                        if stage == "judge" and mech_report is not None:
+                            packet["mechanical_precheck"] = mech_report
+                        if stage == "judge":
+                            judge_ctx = await self._load_stage_ledger_context(
+                                service,
+                                scope,
+                                actions,
+                                stage="judge",
+                                cutoff_order=cutoff_order,
+                                book_orders=book_orders,
+                            )
+                            packet.update(judge_ctx)
+                        if role_compiler_on:
+                            pulse_pg = sanitize_producer_guidance_for_stage(
+                                reviewer_pg_in, stage=gate_stage, scope_config=scope.config
+                            )
+                            if pulse_pg and pulse_pg.get("playbook"):
+                                packet["playbook_context"] = pulse_pg["playbook"]
+                        if stage == "judge_revision":
+                            judge_before, _ = strip_inline_secret_sections(
+                                result.get("revision_before", original_target_text)
+                            )
+                            raw_prior = result.get("revision_prior_evaluation")
+                            if is_isolated_evaluation_verified(raw_prior, expected_sources_digest=digest(sources)):
+                                safe_prior_issues = raw_prior
+                            else:
+                                # Never inherit unverified pre-isolation/legacy judge reports into judge_revision.
+                                safe_prior_issues = None
+                                if raw_prior is not None:
+                                    result["revision_prior_evaluation"] = None
+                            packet.update(
+                                before=judge_before,
+                                requested_scope=row.payload.get("selection_start"),
+                                prior_issues=safe_prior_issues,
+                            )
 
                 # Pre-send fail-closed byte gate right before provider.call()
                 # Never mutate immutable `frozen_inputs`; record redaction diagnostics in mutable `result`.
-                gate_audit = verify_outbound_bytes(stage, packet, canaries=canaries)
-                result["redaction_audit"] = {**gate_audit, **redaction_stats, "stage": stage}
+                gate_audit = verify_outbound_bytes(gate_stage, packet, canaries=canaries)
+                result["redaction_audit"] = {**gate_audit, **redaction_stats, "stage": gate_stage}
 
                 resolved = materialize_one(purpose_slot(result["model_route"], purpose), self.settings)
                 row.result = result
-                row.progress = {**progress, "stage": stage}
+                next_progress = {**progress, "stage": stage}
+                if active_substage:
+                    next_progress["substage"] = active_substage
+                else:
+                    next_progress.pop("substage", None)
+                row.progress = next_progress
             # No database session/lock is kept across model I/O.
             require(budget >= 256, "token_budget", "任务预算不足，已有用量和成果保留，请明确新任务预算", 409)
             self.provider.route = resolved
             if isinstance(self.provider, ChatProvider):
-                judge_key = purpose_slot(result["model_route"], "judge").get("model_key") or ""
-                write_key = purpose_slot(result["model_route"], "write").get("model_key") or ""
-                self.provider.identity = "chat:" + (judge_key or write_key)
+                slot_key = (
+                    purpose_slot(result["model_route"], purpose).get("model_key")
+                    or purpose_slot(result["model_route"], "judge").get("model_key")
+                    or purpose_slot(result["model_route"], "write").get("model_key")
+                    or ""
+                )
+                call_evaluator = "chat:" + slot_key
+                self.provider.identity = call_evaluator
+            elif stage == "judge_second":
+                sec_key = purpose_slot(result["model_route"], "judge_secondary").get("model_key") or ""
+                call_evaluator = ("chat:" + sec_key) if sec_key else self.provider.identity
+            else:
+                call_evaluator = self.provider.identity
             try:
                 response, usage = await self.provider.call(purpose, packet, budget)
             finally:
@@ -892,7 +1190,7 @@ class Worker:
                     }
                     row.state, row.lease_token, row.lease_until = "waiting", None, None
                     return
-                if purpose not in {"judge", "judge_secondary"}:
+                if purpose not in {"judge", "judge_secondary", "judge_continuity", "judge_plan"}:
                     if not (
                         isinstance(response.get("text"), str)
                         and 0 < len(response["text"]) <= 2_000_000
@@ -969,6 +1267,66 @@ class Worker:
                             )
                         else:
                             progress["stage"] = "judge"
+                elif purpose == "judge_continuity":
+                    content = result["draft"]["text"]
+                    eval_content = strip_inline_secret_sections(content)[0]
+                    cont_evaluation = stamp_isolated_evaluation(
+                        evaluate_continuity(eval_content, response, sources),
+                        sources_digest=digest(sources),
+                    )
+                    frozen_meta = result.get("frozen_inputs") if isinstance(result.get("frozen_inputs"), dict) else {}
+                    assessment_provenance = {
+                        "job_id": row.id,
+                        "entity_id": row.payload.get("entity_id"),
+                        "same_scope_sources": [
+                            {"entity_id": s.get("entity_id"), "revision_id": s.get("revision_id")}
+                            for s in (frozen_meta.get("same_scope_sources") or [])
+                            if isinstance(s, dict) and s.get("entity_id")
+                        ],
+                        "preceding_chapters": [
+                            {"entity_id": p.get("entity_id"), "revision_id": p.get("revision_id")}
+                            for p in (frozen_meta.get("preceding_chapters") or [])
+                            if isinstance(p, dict) and p.get("entity_id")
+                        ],
+                        "commons_refs": [
+                            {
+                                "scope_id": ref.get("scope_id"),
+                                "entity_id": ref.get("entity_id"),
+                                "revision_id": ref.get("revision_id"),
+                            }
+                            for ref in (frozen_meta.get("commons_refs") or [])
+                            if isinstance(ref, dict) and ref.get("scope_id") and ref.get("entity_id")
+                        ],
+                    }
+                    cont_assessment = Assessment(
+                        scope_id=row.scope_id,
+                        actor_id=row.actor_id,
+                        entity_id=row.payload.get("entity_id"),
+                        content_hash=digest(content),
+                        dependency_version=row.payload["base_version"],
+                        scheme="continuity",
+                        policy_hash=POLICY_HASH,
+                        evaluator=call_evaluator,
+                        report={
+                            **cont_evaluation,
+                            "role": "continuity",
+                            "capability_hash": CAPABILITY_HASH,
+                            "requires_secret": row.payload.get("requires_secret", False),
+                            "job_id": row.id,
+                            "provenance": assessment_provenance,
+                        },
+                        score=None,
+                        verdict=cont_evaluation["verdict"],
+                    )
+                    db.add(cont_assessment)
+                    await db.flush()
+                    result["pending_continuity"] = {
+                        "content_hash": digest(content),
+                        "assessment_id": cont_assessment.id,
+                        "evaluation": cont_evaluation,
+                    }
+                    progress["stage"] = "judge"
+                    progress["substage"] = "judge_pulse"
                 else:
                     content = result["plan"]["text"] if stage == "judge_plan" else result["draft"]["text"]
                     eval_content = content if stage == "judge_plan" else strip_inline_secret_sections(content)[0]
@@ -1008,13 +1366,11 @@ class Worker:
                         dependency_version=row.payload["base_version"],
                         scheme=scheme,
                         policy_hash=POLICY_HASH,
-                        evaluator=(
-                            "chat:" + purpose_slot(result["model_route"], "judge_secondary").get("model_key", "")
-                        )
-                        if stage == "judge_second"
-                        else self.provider.identity,
+                        evaluator=call_evaluator,
                         report={
                             **evaluation,
+                            "capability_hash": CAPABILITY_HASH,
+                            "role": "story-editor" if stage == "judge_plan" else "pulse",
                             "requires_secret": row.payload.get("requires_secret", False),
                             "job_id": row.id,
                             "provenance": assessment_provenance,
@@ -1083,15 +1439,28 @@ class Worker:
                         self.route_candidate(row, progress, result)
                     else:
                         if progress.pop("rejudge_legacy_for_revise", False) and result.get("candidates"):
+                            pending_cont = result.pop("pending_continuity", None)
+                            progress.pop("substage", None)
                             refreshed = result["candidates"][-1]
                             refreshed["assessment_id"] = assessment.id
                             refreshed["evaluation"] = evaluation
                             refreshed["legacy_evaluation_refreshed"] = True
+                            if result.get("mechanical_precheck") is not None:
+                                refreshed["mechanical_precheck"] = copy.deepcopy(result["mechanical_precheck"])
+                            if (
+                                isinstance(pending_cont, dict)
+                                and pending_cont.get("content_hash") == digest(content)
+                                and pending_cont.get("assessment_id")
+                            ):
+                                refreshed["continuity_assessment_id"] = pending_cont["assessment_id"]
+                                refreshed["continuity_evaluation"] = pending_cont["evaluation"]
                             if purpose_slot(result["model_route"], "judge_secondary").get("model_key"):
                                 progress["stage"] = "judge_second"
                             else:
                                 self.route_candidate(row, progress, result)
                         else:
+                            pending_cont = result.pop("pending_continuity", None)
+                            progress.pop("substage", None)
                             candidate = {
                                 **result["draft"],
                                 "assessment_id": assessment.id,
@@ -1100,6 +1469,15 @@ class Worker:
                                 "scheme": scheme,
                                 "revised_prose": bool(progress.get("revised_prose")),
                             }
+                            if result.get("mechanical_precheck") is not None:
+                                candidate["mechanical_precheck"] = copy.deepcopy(result["mechanical_precheck"])
+                            if (
+                                isinstance(pending_cont, dict)
+                                and pending_cont.get("content_hash") == digest(content)
+                                and pending_cont.get("assessment_id")
+                            ):
+                                candidate["continuity_assessment_id"] = pending_cont["assessment_id"]
+                                candidate["continuity_evaluation"] = pending_cont["evaluation"]
                             result.setdefault("candidates", []).append(candidate)
                             result["selected"] = len(result["candidates"]) - 1
                             if row.payload.get("mode") == "assess":
@@ -1133,8 +1511,14 @@ class Worker:
 
     def route_candidate(self, row, progress, result):
         candidate = result["candidates"][-1]
+        cont_ev = candidate.get("continuity_evaluation")
+        continuity_ok = True
+        if isinstance(cont_ev, dict):
+            cont_hard = (cont_ev.get("report") or {}).get("hard") if isinstance(cont_ev.get("report"), dict) else cont_ev.get("hard")
+            continuity_ok = bool(cont_ev.get("verdict") == "pass" and cont_hard == "pass")
         qualified = bool(
             candidate["evaluation"]["verdict"] == "qualified"
+            and continuity_ok
             and not candidate.get("revision_hold")
             and not candidate.get("disputed")
             and (

@@ -1,6 +1,6 @@
 # 代码归属与复用
 
-现行规范。配置和日常命令见[数据后台指南](../guides/data-console.md)，开发阶段及交付证据见[开发工作流](workflow.md)。本文件只定义代码归属和依赖方向，不复制操作流程或业务规则。
+现行规范。配置和日常命令见[数据后台指南](../guides/data-console.md)，聚焦小说创作中心的架构边界见[架构收敛方案](../designs/engineering/novel-center-focus.md)。本文件只定义代码归属和依赖方向，不复制操作流程或业务规则。
 
 ## 后端与共享代码
 
@@ -8,10 +8,14 @@
 src/
 ├── ncc_shared/                 # 跨入口共享；配置按需加载Dynaconf
 │   ├── configuration.py        # 唯一Dynaconf装配、覆盖、校验和初始化
+│   ├── paths.py                # 仓库根、配置与运行目录定位
+│   ├── errors.py               # 跨入口领域错误码与断言
+│   ├── serialization.py        # 确定性JSON序列化与SHA-256摘要
 │   ├── runtime.py              # 数据库操作按需进入项目.venv
 │   ├── database.py             # 线上库 ncc-pro 及同连接 ncc-dev，不连库
 │   ├── http.py                 # CLI的HTTP客户端、来源和profile保护
 │   ├── workspace.py            # 文件扫描、路径校验、快照和本地标记
+│   ├── manuscript.py           # 纯标准库EPUB 3 / TXT / Markdown成稿渲染
 │   └── quality/                # 唯一评分策略资源及无状态计算
 └── ncc_data/
     ├── runtime/                # 运行配置装配
@@ -28,9 +32,7 @@ src/
 
 `ncc_shared`不导入后台，文件、评分和路径部分仅用标准库；`configuration.py`在调用时加载Dynaconf及python-dotenv，数据库模式通过共用runtime进入项目.venv。`domain`不导入接口、持久化或任务执行器。`persistence`负责存储，不依赖接口。`application`组织领域校验、存储和权限；`creation`调用应用服务执行任务；`api`和`cli`负责输入输出与装配，不承载另一份业务规则。应用操作需要排队或解释创作结果时可延迟导入执行接口，不能让创建任务时执行外部模型请求。修改服务行为先找到所属操作，不向总服务文件继续堆独立功能。
 
-`scripts/` 按职责分层且不在根目录或包根平铺堆积单文件：`scripts/cli/` 只放命令行薄入口（`ncc_state.py`、`check_chapter.py`、`ncc_prepare.py`、`ncc_eval.py`、`ncc_data.py`），不维护业务副本；`scripts/ncclib/` 按领域拆分为 `foundation/`（注册表、核心状态、数据库桥接）、`narrative/`（立书闸门、场景、台账、循环、视图、交付）、`quality/`（章节机械检查与评分）、`assets/`（素材、设定类目、记忆、学习偏好、规则进化）、`preparation/`（创作前工作区与素材库治理）、`deconstruction/`（拆书与技法转化）、`evaluation/`（锚定章评测与横评）与 `cli/`（参数注册与命令派发）；`scripts/dev/` 按 `builders/`（注册表与文档生成）、`checkers/`（插件一致性与任务候选核查）、`routing/`（工程角色派单）归类，并保留 `run_browser_suite.py` 统一浏览器验收套件入口。标准库CLI不导入FastAPI/SQLAlchemy；`ncclib/__init__.py` 只做一次源码路径引导，评分与数据库工作副本适配器直接复用 `ncc_shared`。数据库模式的 `ncc-data`、`python -m ncc_data.cli`、`start.py` 和 `scripts/cli/ncc_data.py` 进入同一命令实现。
-
-四类工程角色的元数据、触发和交付字段归registry的development域；agents目录保存具体角色方法，共用协议归ncc-dev参考文档。`scripts/dev/routing/development.py` 复用原任务记录和路径守卫，管理按需计划、有限派单、报告与来源新鲜度；原开发检查器调用同一验证实现。工程角色不进入创作角色、记忆或章循环列表。
+`scripts/` 按职责分层且不在根目录或包根平铺堆积单文件：`scripts/cli/` 只放命令行薄入口（`ncc_state.py`、`check_chapter.py`、`ncc_prepare.py`、`ncc_eval.py`、`ncc_data.py`），不维护业务副本；`scripts/ncclib/` 按领域拆分为 `foundation/`（注册表、核心状态、数据库桥接）、`narrative/`（立书闸门、场景、台账、循环、视图、交付）、`quality/`（章节机械检查与评分）、`assets/`（素材、设定类目、记忆、学习偏好、规则进化）、`preparation/`（创作前工作区与素材库治理）、`deconstruction/`（拆书与技法转化）、`evaluation/`（锚定章评测与横评）与 `cli/`（参数注册与命令派发）；`scripts/dev/` 按 `builders/`（注册表与文档生成）、`checkers/`（插件七律一致性核查）归类，并保留 `run_browser_suite.py` 统一浏览器验收套件入口。标准库CLI不导入FastAPI/SQLAlchemy；`ncclib/__init__.py` 只做一次源码路径引导，评分与数据库工作副本适配器直接复用 `ncc_shared`。数据库模式的 `ncc-data`、`python -m ncc_data.cli`、`start.py` 和 `scripts/cli/ncc_data.py` 进入同一命令实现。
 
 迁移随Python包直接分发，源码与wheel都从`persistence/migrations`定位；不生成仓根和包内两份迁移。已有迁移只因归属搬迁，DDL变更必须新增迁移，不能重写历史。
 

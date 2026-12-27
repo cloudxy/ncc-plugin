@@ -248,9 +248,9 @@ A2 再改插件自己：
 
 规范按库适配，不绑定示例目录与题材字段。新库与原地交付都从版本化 staging 验收；输入范围、规范、内容或报告变更后旧结论失效。来源处置报告与全库语义报告负责信息保真及适用性，脚本只检查可计算关系。原地应用保留备份和事务，外部改动阻止覆盖；交付后对实际目标继续检查。接口见 [治理接口](../skills/ncc-prepare/references/library-tools.md)。
 
-## 插件开发入口
+## 架构聚焦与工程解耦
 
-`ncc-dev` 负责插件维护与升级，与小说创作分开；阶段与证据唯一规范见 [开发工作流](../docs/engineering/workflow.md)。开发命令仍通过 registry.commands 登记、build_docs 生成元数据，以三个项目级相对软链复用唯一技能与命令。任务记录只持有当次决定和进度，check_dev_workflow 只检查边界、候选和证据，不创建第二套创作状态或常驻任务引擎。
+`ncc-workflow` 聚焦小说创作中心本体（7 个创作与评测技能、12 个创作角色、小说创作工作台与数据底座）。通用软件工程角色（架构师、产品经理、产品设计师、DBA）与研发交付工作流已去重迁移至 `sdlc-workflow`，见[聚焦小说创作中心的架构收敛方案](../docs/designs/engineering/novel-center-focus.md)。本仓仅保留保障插件七律一致性的轻量构建与自检工具，不维护第二套软件研发编排引擎。
 
 
 ## 注册表与工具分层
@@ -259,4 +259,4 @@ A2 再改插件自己：
 
 依赖方向是 registry → core → 领域实现 → CLI 参数注册/派发。`book.py` 负责书生命周期与闸门，`loops.py` 负责单元、卷与完本业务；cli_parsers 只定义参数并绑定 handler，cli 保留派发后日志及视图编排。领域代码不导入 CLI，运行代码不依赖 scripts/dev，AST 边界用例与完整 CLI 契约检查约束这些关系。
 
-开发实现位于 scripts/dev，测试位于 scripts/tests。原 check_plugin/check_dev_workflow/build_docs 脚本路径保留薄入口，旧发现命令仍能收集同一组测试；待后续发布及受影响宿主新会话验证完成后再决定退役。注册表 schema 仍为 2、书项目 schema 仍为 4，本次架构变化不迁移书数据。相关设计取舍见[架构成长方案](../docs/designs/engineering/architecture-growth.md)。
+维护构建与自检实现位于 scripts/dev（builders 与 checkers），标准库自测位于 scripts/tests。注册表 schema 仍为 2、书项目 schema 仍为 4，架构收敛不迁移书数据。相关设计取舍见[架构成长方案](../docs/designs/engineering/architecture-growth.md)与[聚焦小说创作中心的架构收敛方案](../docs/designs/engineering/novel-center-focus.md)。

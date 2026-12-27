@@ -16,8 +16,6 @@ REPO_ROOT = SCRIPTS_ROOT.parent
 sys.path.insert(0, str(SCRIPTS_ROOT))
 from dev.builders import build_docs  # noqa: E402
 
-from tests.engineering import test_dev_workflow as dev_cases  # noqa: E402
-
 _MODULE_MIGRATION_MAP = {
     'ncclib.foundation.core.': 'ncclib.core.',
     'ncclib.narrative.book.': 'ncclib.book.',
@@ -74,30 +72,6 @@ class ToolMigrationTest(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-
-    def test_recovery_checker_uses_explicit_repo_and_preserves_failures(self):
-        fixture = dev_cases.DevWorkflowTest()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        checker = SCRIPTS_ROOT / 'dev/checkers/check_dev_workflow.py'
-        with tempfile.TemporaryDirectory(prefix='ncc 恢复 space ') as cwd:
-            for action, expected in (('snapshot', 0), ('check', 0)):
-                p = subprocess.run(
-                    [sys.executable, str(checker), action, str(fixture.task), '--repo', str(fixture.root)],
-                    cwd=cwd,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(p.returncode, expected, p.stdout + p.stderr)
-            fixture.write('scripts/product.py', 'changed after snapshot\n')
-            p = subprocess.run(
-                [sys.executable, str(checker), 'check', str(fixture.task), '--repo', str(fixture.root)],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(p.returncode, 1)
-            self.assertIn('候选内容变化', p.stderr)
 
 
 class CliArchitectureTest(unittest.TestCase):

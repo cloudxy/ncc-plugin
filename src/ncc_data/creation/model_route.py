@@ -682,8 +682,9 @@ def ensure_job_route(stored) -> dict:
 
 
 def purpose_slot(snapshot, purpose) -> dict:
+    slot_key = "judge" if purpose in {"judge_continuity", "judge_plan", "judge_revision"} else purpose
     by = snapshot.get("by_purpose") if isinstance(snapshot, dict) else None
-    slot = by.get(purpose) if isinstance(by, dict) else None
+    slot = by.get(slot_key) if isinstance(by, dict) else None
     return slot if isinstance(slot, dict) else {}
 
 

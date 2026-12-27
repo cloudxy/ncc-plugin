@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = SCRIPTS_ROOT.parent
@@ -238,6 +239,93 @@ class ManifestTest(unittest.TestCase):
             with self.subTest(case=label):
                 self.text_files = {'cordis.patch.yml': bad_patch}
                 self.assertTrue(any('cordis.patch.yml' in b for b in self.check()))
+
+
+class EntryRegistryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name in ('skills/entry/SKILL.md', 'commands/entry.md', 'agents/writer.md'):
+            p = self.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('# synthetic\n', encoding='utf-8')
+        for mount, name, target in (
+            ('.agents/skills', 'entry', '../../skills/entry'),
+            ('.claude/skills', 'entry', '../../skills/entry'),
+            ('.claude/commands', 'entry.md', '../../commands/entry.md'),
+            ('.claude/agents', 'writer.md', '../../agents/writer.md'),
+            ('.agents/agents', 'writer.md', '../../agents/writer.md'),
+            ('.grok/agents', 'writer.md', '../../agents/writer.md'),
+        ):
+            p = self.root / mount / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.symlink_to(target)
+
+    def check(self):
+        bad = []
+        registry = {'roles': {'writer': {}}, 'commands': {'entry': {'skill': 'entry'}}}
+        with patch.object(plugin, 'ROOT', self.root), patch.object(plugin, 'REG', registry), patch.object(plugin, 'WRITER_READABLE', ()):
+            plugin.check_registry(bad)
+        return bad
+
+    def test_valid_static_wiring(self):
+        self.assertEqual(self.check(), [])
+
+    def test_unregistered_entry_detected(self):
+        (self.root / 'commands/extra.md').write_text('extra', encoding='utf-8')
+        (self.root / 'skills/extra').mkdir()
+        (self.root / 'skills/extra/SKILL.md').write_text('extra', encoding='utf-8')
+        (self.root / 'agents/extra.md').write_text('extra', encoding='utf-8')
+        result = self.check()
+        self.assertTrue(any('未登记入口' in s for s in result))
+        self.assertTrue(any('注册表没有的角色' in s for s in result))
+
+    def test_broken_or_wrong_symlink_detected(self):
+        p = self.root / '.agents/skills/entry'
+        p.unlink()
+        p.symlink_to('../../skills/missing')
+        self.assertTrue(any('软链断裂' in s for s in self.check()))
+        ap = self.root / '.grok/agents/writer.md'
+        ap.unlink()
+        self.assertTrue(any('缺项目级软链' in s for s in self.check()))
+
+    def test_external_skill_directory_source_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            external = Path(tmp)
+            (external / 'SKILL.md').write_text('external source', encoding='utf-8')
+            (self.root / 'skills/entry/SKILL.md').unlink()
+            (self.root / 'skills/entry').rmdir()
+            (self.root / 'skills/entry').symlink_to(external)
+            self.assertTrue(any('技能源指向仓外' in s for s in self.check()))
+
+    def test_external_skill_file_source_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            external = Path(tmp) / 'SKILL.md'
+            external.write_text('external source', encoding='utf-8')
+            p = self.root / 'skills/entry/SKILL.md'
+            p.unlink()
+            p.symlink_to(external)
+            self.assertTrue(any('技能源指向仓外' in s for s in self.check()))
+
+    def test_regular_copy_instead_of_symlink_detected(self):
+        p = self.root / '.claude/commands/entry.md'
+        p.unlink()
+        p.write_text('copy', encoding='utf-8')
+        self.assertTrue(any('缺项目级软链' in s for s in self.check()))
+
+    def test_historical_evidence_paths_are_not_live_links(self):
+        historical = self.root / 'docs/evidence/T1/report.md'
+        historical.parent.mkdir(parents=True)
+        historical.write_text('[原执行时的文件](deleted.md)\n', encoding='utf-8')
+        current = self.root / 'docs/README.md'
+        current.parent.mkdir(parents=True, exist_ok=True)
+        current.write_text('[现行文件](missing.md)\n', encoding='utf-8')
+        bad = []
+        with patch.object(plugin, 'ROOT', self.root):
+            plugin.check_links([historical, current], bad)
+        self.assertEqual(len(bad), 1)
+        self.assertIn('docs/README.md', bad[0])
 
 
 if __name__ == '__main__':

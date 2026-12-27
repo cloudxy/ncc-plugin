@@ -17,7 +17,6 @@ NCC 是面向长篇网文的创作工作流，覆盖资料准备、立书规划�
 | `/ncc-review` | 审查场景与正文、记录问题、安排修订和复评，支持全书体检 |
 | `/ncc-deconstruct` | 建立对标书索引、分析结构、抽取关键章技法、整理场次和转化写作方法 |
 | `/ncc-eval` | 评测审稿判据的检出与稳定性，或比较同一写作任务的模型结果 |
-| `/ncc-dev` | 维护插件的技能、脚本、规则和文档，记录开发任务与交付状态 |
 
 ## 数据服务与创作后台
 
@@ -143,15 +142,15 @@ flowchart LR
 | 路径 | 内容 |
 |---|---|
 | `start.py` | 跨平台启动器（支持 macOS 与 Windows，默认端口 `8761`） |
-| `skills/` | 八个工作流入口、四个工程专业技能及其SOP、参考和模板 |
+| `skills/` | 七个小说创作与评测技能及其参考和模板 |
 | `commands/` | 宿主命令入口 |
-| `agents/` | 十二个创作角色，以及ncc-dev按需调用的产品经理、产品设计师、项目架构师和DBA |
+| `agents/` | 十二个专职小说创作角色 |
 | `workflow/registry/` | 阶段、角色、闸门、词表和路径的配置源 |
 | `workflow/registry.json` | 由配置分片生成的兼容视图 |
 | `workflow/contracts/` | 结构化产物的机器契约 |
 | `scripts/cli/` | 书项目状态、机械检查、创作准备、判据评测与数据服务的命令行入口 |
 | `scripts/ncclib/` | 按 `foundation`、`narrative`、`quality`、`assets`、`preparation`、`deconstruction`、`evaluation`、`cli` 细分的领域实现 |
-| `scripts/dev/` | 按 `builders`（生成）、`checkers`（校验）、`routing`（工程角色派单）细分的研发工具 |
+| `scripts/dev/` | 按 `builders`（注册表与文档生成）、`checkers`（插件七律一致性校验）细分的维护工具及浏览器套件入口 |
 | `scripts/tests/` | 按领域用途细分的标准库自测套件与 `fixtures/` 合成样例 |
 | `src/ncc_data/` | 按领域、持久化、应用操作、创作执行和接口划分的后台；迁移归持久化 |
 | `src/ncc_shared/` | 文件CLI与后台共用的配置、客户端、工作副本及评分实现 |
@@ -165,9 +164,9 @@ flowchart LR
 
 书稿、原著、素材、书内状态以及含本机环境路径的开发任务与验证证据均属私有或本地数据。`novels/`、`books/`、`_作者/`、`_拆书库/`、`docs/tasks/`、`docs/evidence/` 已加入忽略规则并由提交守卫检查。拆书产物保存短定位证据，技法与场次使用自己的话概括。
 
-## 开发与文档
+## 维护与文档
 
-维护插件使用 `/ncc-dev <目标>`；恢复开发任务使用 `/ncc-dev continue <任务号>`。开发流程见[工程规范](docs/engineering/workflow.md)，代码归属见[目录与复用规范](docs/engineering/code-layout.md)，项目设计见[架构说明](workflow/architecture.md)和[信息架构原则](workflow/principles.md)，其余文档从[文档导航](docs/README.md)查找。
+本仓库聚焦小说创作中心；通用软件研发角色与工程交付工作流统一配合 `sdlc-workflow` 执行，架构边界见[聚焦小说创作中心的架构收敛方案](docs/designs/engineering/novel-center-focus.md)。代码归属见[目录与复用规范](docs/engineering/code-layout.md)，项目设计见[架构说明](workflow/architecture.md)和[信息架构原则](workflow/principles.md)，其余文档从[文档导航](docs/README.md)查找。
 
 在仓库根目录按改动范围选择检查：
 

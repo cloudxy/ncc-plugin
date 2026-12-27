@@ -6,8 +6,6 @@
 
 | 你想做的事 | 这么说 |
 |---|---|
-| 升级或修复 NCC 插件本身 | `/ncc-dev` ＋ 目标；[开发工作流](../engineering/workflow.md) |
-| 恢复插件开发任务 | `/ncc-dev continue <任务号>`；读任务记录并核查候选证据 |
 | 不开书，先整理资料、补设定或治理素材库 | `/ncc-prepare 整理资料 <路径>`、`/ncc-prepare 创建一个<主题>设定`、`/ncc-prepare 治理素材库 <路径>` |
 | 只有一个模糊想法 | `/ncc 我想写本书` 或 `/ncc-new ＋ 一句话` |
 | 开一本新书 | `/ncc-new` ＋ 一句话想法（信息全可跳问答） |
@@ -128,6 +126,6 @@
 
 **冻结后想改设定怎么办？** 写变更提议：改什么、为什么、影响哪些已发布章节、推荐怎么处置，由对应层的决定人拍板；受影响章节标待复评。不悄悄改。
 
-**在 DeepSeek Harness（DSH）里怎么用？** 两种方式并存：① 直接在 `ncc-workflow` 仓库目录内启动 DSH 时，DSH 会自动通过项目级 `.agents/skills` 发现全部技能（优先级高于安装包）；② 想在任意小说目录或 DSH Web UI 里随时调用，运行 `dsh plugin --profile web add <ncc-workflow本地路径或 github:cloudxy/ncc-plugin>` 安装为原生插件包，即可在 Web 端 Plugins 页查看说明、一键启停开关，并在对话框用 `/ncc`、`/ncc-write` 等调用全部 12 个技能。
+**在 DeepSeek Harness（DSH）里怎么用？** 两种方式并存：① 直接在 `ncc-workflow` 仓库目录内启动 DSH 时，DSH 会自动通过项目级 `.agents/skills` 发现全部技能（优先级高于安装包）；② 想在任意小说目录或 DSH Web UI 里随时调用，运行 `dsh plugin --profile web add <ncc-workflow本地路径或 github:cloudxy/ncc-plugin>` 安装为原生插件包，即可在 Web 端 Plugins 页查看说明、一键启停开关，并在对话框用 `/ncc`、`/ncc-write` 等调用全部 7 个创作技能。
 
 **和 oh-story / drama-skills 什么关系？** 互不替代。ncc-workflow 管「长篇网文从立书到收束」的完整流程与状态账本；oh-story 偏单章写作与文风工具；拆书字段口径与《小说拆分总纲 5.0》同源，产物互通。

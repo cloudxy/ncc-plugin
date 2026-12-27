@@ -1,4 +1,9 @@
 # ncc-workflow 的 sdlc 项目配置。只填已知命令，不发明闸门。
+# 说明：以下 gates.* 覆盖前端工作台（apps/management-web）门禁；
+# 多套件浏览器回归可通过 .venv/bin/python scripts/dev/run_browser_suite.py --only <console|access|studio|auto_adoption|upgrade|cli_bridge> 定向运行；
+# Python 后台/CLI 变更另按影响范围运行 tests/unit/<domain>、tests/backend/<domain> 或 scripts/tests/；
+# 插件清单/软链变更运行 scripts/dev/checkers/check_plugin.py -v；
+# 创作标准、角色职责或审稿判据变更另行隔离运行 scripts/cli/ncc_eval.py。
 gates:
   test: "npm --prefix apps/management-web run check"
   lint: "npm --prefix apps/management-web run format:check"
@@ -7,11 +12,11 @@ gates:
   e2e: ".venv/bin/python tests/browser/console/run_browser.py --output /tmp/ncc-console-ui-e2e"
   e2e_reason: ""
 app:
-  start: ".venv/bin/ncc-data serve"
+  start: "python3 start.py --database ncc-dev --no-install"
   base_url: "http://127.0.0.1:8761"
   urls:
-    management-web: "http://127.0.0.1:5173"
-  widths: [768, 1280, 1440]
+    health: "http://127.0.0.1:8761/health/ready"
+  widths: [375, 768, 1440]
 product_root: docs/product
 profile:
   industry: aigc-workbench
@@ -38,8 +43,24 @@ artifact_root: .
 mcp_adapters: []
 lane_rules:
   file_count_threshold: 20
-  subproject_dirs: []
-  schema_paths: []
-  auth_paths: []
-  ui_paths: [apps/management-web]
+  subproject_dirs:
+    - apps/management-web
+    - src/ncc_data
+    - src/ncc_shared
+    - scripts/ncclib
+    - skills
+  schema_paths:
+    - src/ncc_data/persistence
+    - workflow/contracts
+    - workflow/registry/storage.json
+  auth_paths:
+    - src/ncc_data/application/access.py
+    - src/ncc_data/api
+    - src/ncc_data/mcp
+    - config
+  ui_paths:
+    - apps/management-web
   tracking_paths: []
+# 本仓已通过 tests/unit/runtime/ 与 scripts/tests/engineering/test_architecture.py 实施精确 AST 依赖方向校验，
+# 且前端样式令牌集中于 apps/management-web/src/styles/base.css，不启用通用目录名启发式 extra_gates 以免假红。
+extra_gates: []

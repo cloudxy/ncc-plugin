@@ -21,6 +21,7 @@ from ncc_data.application.knowledge.workspace_sync import (
     SETTINGS_DIR,
     STRUCTURAL_KINDS,
     STYLE_ANCHOR_PATH,
+    THREE_LEDGER_PATHS,
     WORKSPACE_BOUNDARIES,
     _cli_chapter_status_from_studio,
     _cli_status_from_studio,
@@ -36,8 +37,17 @@ from ncc_data.application.knowledge.workspace_sync import (
     _studio_chapter_status_from_cli,
     _studio_status_from_cli,
     apply_founding_to_state,
+    apply_plight_to_book_state,
+    apply_units_to_book_state,
+    canonical_founding_digest,
+    canonical_plight_digest,
+    canonical_units_digest,
     collect_promise_operations,
     collect_setting_operations,
+    expand_secret_entity_names,
+    extract_plight_from_book_state,
+    extract_units_from_book_state,
+    has_nonempty_plight,
     project_foreshadows_to_promises,
     project_settings_to_files,
     safe_path,
@@ -45,7 +55,7 @@ from ncc_data.application.knowledge.workspace_sync import (
 from ncc_data.application.security import authorize
 from ncc_data.domain.contracts import ChangeInput, Query
 from ncc_data.domain.studio_catalog import count_han_chars, ordered_book_chapters
-from ncc_data.persistence.models import Receipt
+from ncc_data.persistence.models import Attachment, Receipt, Revision
 from ncc_shared.errors import DomainError, require
 from ncc_shared.serialization import digest
 
@@ -83,6 +93,38 @@ __all__ = [
 
 
 class WorkspaceMixin:
+    async def load_three_ledgers_and_secrets(self, scope) -> tuple[dict[str, str], set[str]]:
+        """Load file-authoritative three-ledger JSON texts (with Attachment fallback) and expanded secret names."""
+        base = await self.revision_query(scope)
+        active = base.where(Revision.body["deleted"].as_boolean().is_(False))
+        ledger_stmt = active.where(
+            Revision.body["kind"].astext == "legacy-file",
+            Revision.body["data"]["legacy_path"].astext.in_(list(THREE_LEDGER_PATHS)),
+        )
+        ledger_rows = (await self.db.scalars(ledger_stmt)).all()
+        raw_ledgers: dict[str, str] = {}
+        for row in ledger_rows:
+            body = row.body or {}
+            data = body.get("data") or {}
+            lpath = str(data.get("legacy_path") or "")
+            if lpath not in THREE_LEDGER_PATHS:
+                continue
+            text = str(body.get("text") or "")
+            if not text and data.get("attachment_id"):
+                att = await self.db.get(Attachment, data["attachment_id"])
+                if att is not None and att.scope_id == row.scope_id:
+                    text = att.data.decode("utf-8", errors="replace")
+            raw_ledgers[lpath] = text
+
+        secret_stmt = active.where(Revision.body["secret"].as_boolean().is_(True))
+        secret_rows = (await self.db.scalars(secret_stmt)).all()
+        raw_secret_names = [
+            str((r.body or {}).get("name") or "").strip()
+            for r in secret_rows
+            if str((r.body or {}).get("name") or "").strip()
+        ]
+        return raw_ledgers, expand_secret_entity_names(raw_secret_names)
+
     async def workspace_snapshot(self, scope_id):
         scope, actions = await authorize(self.db, self.actor, scope_id, "export")
         require("secret" in actions, "workspace_permission", "完整CLI工作副本需要秘密内容与导出权限", 403)
@@ -134,8 +176,15 @@ class WorkspaceMixin:
 
         founding = (scope.config or {}).get("founding") or {}
         has_founding = _has_nonempty_founding(founding)
+        studio_plight = (scope.config or {}).get("studio_plight")
+        studio_units = (scope.config or {}).get("studio_units")
+        has_plight = has_nonempty_plight(studio_plight)
+        has_units = isinstance(studio_units, list) and len(studio_units) > 0
+        chapter_orders_map = {
+            ch["id"]: ch.get("book_order", idx) for idx, ch in enumerate(ordered, 1)
+        }
 
-        if "book.json" in files or ordered or has_founding:
+        if "book.json" in files or ordered or has_founding or has_plight or has_units:
             state = (
                 json.loads(files["book.json"].decode("utf-8"))
                 if "book.json" in files
@@ -266,6 +315,10 @@ class WorkspaceMixin:
 
             if has_founding:
                 apply_founding_to_state(state, files, founding)
+            if studio_plight is not None:
+                apply_plight_to_book_state(state, studio_plight, chapter_orders=chapter_orders_map)
+            if studio_units is not None:
+                apply_units_to_book_state(state, studio_units, chapter_orders=chapter_orders_map)
 
             files["book.json"] = (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
@@ -721,6 +774,7 @@ class WorkspaceMixin:
             "legacy_promises": promise_mapping,
             "legacy_settings": setting_mapping,
         }
+        book_guard = dict((scope.config or {}).get("_studio_book_guard") or {})
         if (
             metadata_changed
             or STYLE_ANCHOR_PATH in changed_paths
@@ -729,8 +783,67 @@ class WorkspaceMixin:
             extracted_founding = _extract_founding_from_files(
                 legacy, raw_files, (scope.config or {}).get("founding")
             )
+            if "founding" in book_guard and (metadata_changed or STYLE_ANCHOR_PATH in changed_paths):
+                inc_f = canonical_founding_digest(extracted_founding)
+                cur_f = canonical_founding_digest((scope.config or {}).get("founding"))
+                if inc_f != cur_f and inc_f in (book_guard["founding"].get("stale") or []):
+                    raise DomainError(
+                        "version_conflict",
+                        "工作台已更新立书档案，请先拉取最新工作副本再提交",
+                        409,
+                    )
+                book_guard.pop("founding", None)
             if _has_nonempty_founding(extracted_founding) or "founding" in next_config:
                 next_config["founding"] = extracted_founding
+        if "book.json" in raw_files and (
+            metadata_changed or "studio_plight" not in (scope.config or {})
+        ):
+            extracted_plight = extract_plight_from_book_state(
+                legacy,
+                (scope.config or {}).get("studio_plight"),
+                seq_to_chapter_id=post_seq_to_chapter_id,
+            )
+            if "plight" in book_guard and metadata_changed:
+                inc_p = canonical_plight_digest(extracted_plight, book_orders=post_chapter_orders)
+                cur_p = canonical_plight_digest(
+                    (scope.config or {}).get("studio_plight"), book_orders=post_chapter_orders
+                )
+                if inc_p != cur_p and inc_p in (book_guard["plight"].get("stale") or []):
+                    raise DomainError(
+                        "version_conflict",
+                        "工作台已更新主角困境配置，请先拉取最新工作副本再提交",
+                        409,
+                    )
+                book_guard.pop("plight", None)
+            if has_nonempty_plight(extracted_plight) or "studio_plight" in next_config:
+                next_config["studio_plight"] = extracted_plight
+        if "book.json" in raw_files and (
+            metadata_changed or "studio_units" not in (scope.config or {})
+        ):
+            extracted_units = extract_units_from_book_state(
+                scope.id,
+                legacy,
+                (scope.config or {}).get("studio_units"),
+                seq_to_chapter_id=post_seq_to_chapter_id,
+            )
+            if "units" in book_guard and metadata_changed:
+                inc_u = canonical_units_digest(extracted_units, book_orders=post_chapter_orders)
+                cur_u = canonical_units_digest(
+                    (scope.config or {}).get("studio_units"), book_orders=post_chapter_orders
+                )
+                if inc_u != cur_u and inc_u in (book_guard["units"].get("stale") or []):
+                    raise DomainError(
+                        "version_conflict",
+                        "工作台已更新故事单元配置，请先拉取最新工作副本再提交",
+                        409,
+                    )
+                book_guard.pop("units", None)
+            if extracted_units or "studio_units" in next_config:
+                next_config["studio_units"] = extracted_units
+        if book_guard:
+            next_config["_studio_book_guard"] = book_guard
+        else:
+            next_config.pop("_studio_book_guard", None)
 
         scope.config = next_config
         require(len(operations) <= 500, "workspace_size", "语义变化超过单批预算，请拆分文件批次")

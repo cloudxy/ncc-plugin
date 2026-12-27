@@ -8,10 +8,10 @@ Novel Create Center（ncc-workflow）：长篇网文从立书到收束的创作�
 ncc-workflow/
 ├── start.py       跨平台统一启动器（macOS / Windows，默认端口 8761）
 ├── workflow/      registry/ 分片事实源 + registry.json 兼容生成视图；principles/architecture
-├── skills/        七个创作技能、ncc-dev开发入口与四个工程专业技能
+├── skills/        七个小说创作与评测技能（ncc / ncc-prepare / ncc-new / ncc-write / ncc-review / ncc-deconstruct / ncc-eval）
 ├── commands/      对应斜杠命令
-├── agents/        十二个创作角色；四工程角色：product-manager、product-designer、project-architect、dba
-├── scripts/       cli/ 命令入口；ncclib/ 细分领域实现；dev/ 构建与自检工具；tests/ 细分工作流自测
+├── agents/        十二个专职创作角色
+├── scripts/       cli/ 命令入口；ncclib/ 细分领域实现；dev/ 构建与插件自检工具；tests/ 细分工作流自测
 ├── src/           ncc_shared/ 跨入口共享（配置按需Dynaconf）；ncc_data/ 分层后台与只读MCP
 ├── config/        default/settings.toml 默认配置；<ENV>/settings.toml 按需覆盖；私有值归config/.env
 ├── apps/          management-web/ 前端：app装配、features页面、shared共用
@@ -37,8 +37,8 @@ ncc-workflow/
 | codex | `.agents/skills`（官方项目级约定） | `/` 菜单技能，或直接描述意图 |
 | kimi | `.agents/skills`、`.agents/agents` | `/skill:ncc`、`/skill:ncc-write` |
 | grok | `.claude/skills`+`.claude/commands`（claude 兼容）、`.agents/skills`、`.grok/agents` | `/` 菜单命令与技能 |
-| zcode | 本目录（`plugins.dirs` 直注册；其他机器可用独立克隆 `~/.zcode/local-plugins/ncc-workflow`，`git pull` 更新） | `/ncc`、`/ncc-new`、`/ncc-write`、`/ncc-review`、`/ncc-prepare`、`/ncc-deconstruct`、`/ncc-eval`、`/ncc-dev` |
-| dsh（DeepSeek Harness） | 项目目录内自动发现 `.agents/skills`；跨目录/Web/全局 profile 通过 `dsh plugin --profile web add <本目录或 github:cloudxy/ncc-plugin>` 安装原生 Cordis bundle（`package.json` + `cordis.patch.yml`），在 Plugins 页可查看详情与一键启停 | `/` 技能菜单（`/ncc`、`/ncc-write` 等全部 12 个 `ncc*` 技能）或模型自动调用 `skill` 工具 |
+| zcode | 本目录（`plugins.dirs` 直注册；其他机器可用独立克隆 `~/.zcode/local-plugins/ncc-workflow`，`git pull` 更新） | `/ncc`、`/ncc-new`、`/ncc-write`、`/ncc-review`、`/ncc-prepare`、`/ncc-deconstruct`、`/ncc-eval` |
+| dsh（DeepSeek Harness） | 项目目录内自动发现 `.agents/skills`；跨目录/Web/全局 profile 通过 `dsh plugin --profile web add <本目录或 github:cloudxy/ncc-plugin>` 安装原生 Cordis bundle（`package.json` + `cordis.patch.yml`），在 Plugins 页可查看详情与一键启停 | `/` 技能菜单（`/ncc`、`/ncc-write` 等全部 7 个 `ncc*` 创作技能）或模型自动调用 `skill` 工具 |
 
 被当作子代理派单时，按 `agents/<role>.md` 的角色定义执行并回报，不越界（写手不看审稿清单、审稿不写稿、试读读者盲读）。
 
@@ -62,11 +62,9 @@ zcode 插件更新：本机直注册本目录，源文件改完开新会话即�
 
 开书 `/ncc-new <一句话想法>`；进度 `/ncc status`；续写 `/ncc-write 接着写`；攒稿 `/ncc-write 今更3章`；审稿 `/ncc-review 第N章`；全书体检 `/ncc-review 全书`；准备（无需建书）`/ncc-prepare …`；拆书 `/ncc-deconstruct <原著路径>`；评测 `/ncc-eval 回归`。完整对照表见 `docs/guides/usage.md`。
 
-## 插件开发
+## 插件维护与工程边界
 
-升级或修复插件使用 `/ncc-dev <目标>`，恢复用 `/ncc-dev continue <任务号>`。开发路径、阶段、证据与交付规范唯一见 [docs/engineering/workflow.md](docs/engineering/workflow.md)；小说创作继续使用原七技能。规则候选先隔离验证，完成回归后呈作者确认。
-
-新开发任务在D1通过 `scripts/dev/routing/development.py` 记录影响和按需角色计划，实际执行选中的工程角色并登记报告。角色定义与触发在registry的development域，与十二创作角色分开；纯文档不增加工程派单。派单绑定输入字节，缺失/失败/陈旧报告不能通过交付检查。作者已经授权的角色接线实施直接执行，不重复要求批准同一范围。
+`ncc-workflow` 聚焦**小说创作中心**本体（7 个创作与评测技能、12 个创作角色、小说创作工作台与数据底座）。通用软件研发角色（架构师、产品经理、产品设计师、DBA）及软件工程交付工作流已去重迁移至独立的 `sdlc-workflow`，见[聚焦小说创作中心的架构收敛方案](docs/designs/engineering/novel-center-focus.md)。维护或升级本仓软件功能时配合 `sdlc-workflow` 执行；创作规则候选先隔离验证，完成回归后呈作者确认。
 
 配置使用Dynaconf，按默认文件、兼容进程值、环境文件、`config/.env`的顺序覆盖，初始化不覆盖原值；只允许线上库`ncc-pro`及其同连接的本地测试库`ncc-dev`。本地与测试数据进入`ncc-dev`。不得另建每次测试/评审/恢复专用数据库，不更换既定PostgreSQL参数。代码归属和复用规则见[代码归属规范](docs/engineering/code-layout.md)，操作见[数据后台指南](docs/guides/data-console.md)。
 

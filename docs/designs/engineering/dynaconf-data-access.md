@@ -24,7 +24,7 @@ MCP使用官方Python SDK及stdio传输，独立接口归ncc_data/mcp。PostgreS
 2. `init`遇到旧根.env且新文件不存在时，以0600权限逐字节迁入config/.env，成功后移除旧文件；不解析再序列化值、不覆盖目标。新旧同时存在时停止并给出处理位置，不自动合并或猜测。默认读取遇到旧文件提示先迁移，不做静默回退；显式--config仍供隔离测试或已有外部配置使用。
 3. MCP安装器仅对自己生成且完整匹配旧路径的入口迁移参数，保留其他服务器和同入口其他设置；其他差异继续拒绝。私有文件迁移与宿主重接均核对实际结果，不将配置发现当作已连库。
 4. 验证迁移前后字节、重复执行、双文件冲突、失败不覆盖、配置跨目录定位、模板打包和MCP旧入口更新。旧证据保留，新的候选重新绑定；不改既定连接，也不启动数据库。
-5. 产品主辅线与四类工程职责的评审产物单独归[产品与工程责任方案](product-architecture.md)。本轮交付当前问题诊断、职责/工件/验收和后续实施批次，不把方案文字冒充已启用的工程代理或已完成的界面改造。
+5. 产品主辅线与工程职责的后续收敛归[聚焦小说创作中心的架构收敛方案](novel-center-focus.md)（通用软件研发角色与流程已去重迁移至 `sdlc-workflow`）。本轮交付当前问题诊断、配置与数据接入方案，不把方案文字冒充已完成的界面改造。
 
 迁移实现采用单次排他原子rename，避免“硬链接后删源文件”的并发窗口；同时用已打开文件的身份核对与fd权限操作，发现并发替换时保留当前文件并报告冲突，不执行路径清理删除。macOS使用RENAME_EXCL，Linux使用RENAME_NOREPLACE；系统或文件系统不支持时停止自动迁移，不回退到会覆盖目标的rename或copy/unlink。机制依据：[Apple排他重命名说明](https://developer.apple.com/documentation/foundation/urlresourcevalues/volumesupportsexclusiverenaming)、[Apple公开接口](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/sys/stdio.h)、[Linux系统调用手册](https://man7.org/linux/man-pages/man2/rename.2.html)。本机实际验证macOS路径，其他系统的真实运行须按目标环境核验。
 

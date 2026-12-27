@@ -620,6 +620,10 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
             ev = cand.get("evaluation") or raw_result.get("plan_evaluation") or {}
             ev = ev if isinstance(ev, dict) else {}
             report = ev.get("report") if isinstance(ev.get("report"), dict) else {}
+            cont_ev = cand.get("continuity_evaluation")
+            cont_ev = cont_ev if isinstance(cont_ev, dict) else {}
+            mech = cand.get("mechanical_precheck") or raw_result.get("mechanical_precheck")
+            mech = mech if isinstance(mech, dict) else {}
             attachment_id = raw_result.get("attachment_id") or (
                 raw_result.get("id") if row.kind == "export" else None
             )
@@ -633,10 +637,13 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
                 "summary": raw_result.get("summary") or report.get("summary"),
                 "score": raw_result.get("score") if raw_result.get("score") is not None else ev.get("score"),
                 "verdict": raw_result.get("verdict") or ev.get("verdict"),
+                "continuity_verdict": cont_ev.get("verdict"),
+                "mechanical_status": mech.get("status"),
                 "attachment_id": attachment_id,
                 "target_id": target_id,
                 "target_name": target_name,
                 "stage": stage,
+                "substage": progress.get("substage"),
                 "rounds": progress.get("revisions", 0),
             }
             if error is not None:
@@ -725,6 +732,8 @@ class Service(CalibrationMixin, MaintenanceMixin, WorkspaceMixin, ExchangeMixin,
                             "summary": None,
                             "score": None,
                             "verdict": None,
+                            "continuity_verdict": None,
+                            "mechanical_status": None,
                             "derived_redacted": True,
                             "clipped_source_ids": audit["revoked_commons_ids"],
                         }

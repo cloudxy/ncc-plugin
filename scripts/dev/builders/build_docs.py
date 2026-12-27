@@ -39,7 +39,12 @@ LAYOUT = REG["layout"]
 
 
 def begin(name):
-    source = 'workflow/contracts/deconstruction/' if name == 'decon-contracts' else 'workflow/registry/'
+    if name == 'decon-contracts':
+        source = 'workflow/contracts/deconstruction/'
+    elif name == 'platinum-playbooks':
+        source = 'workflow/contracts/studio_catalog.json'
+    else:
+        source = 'workflow/registry/'
     return f"<!-- ncc:gen {name} 开始（scripts/dev/builders/build_docs.py 由 {source} 生成，勿手改） -->"
 
 
@@ -256,6 +261,49 @@ def deconstruction_contracts():
     return '\n'.join(lines)
 
 
+def platinum_playbooks():
+    catalog = json.loads((ROOT / "workflow/contracts/studio_catalog.json").read_text(encoding="utf-8"))
+    grouped: dict[str, list[dict]] = {}
+    for pb in catalog["market_playbooks"]:
+        group = (pb.get("planner_only") or {}).get("group_title") or pb["name"]
+        grouped.setdefault(group, []).append(pb)
+    lines: list[str] = []
+    for group_title, items in grouped.items():
+        if len(items) == 1:
+            pb = items[0]
+            pl = pb["planner_only"]
+            rv = pb["reviewer_only"]
+            sh = pb["shared_fields"]
+            lines += [
+                f"### {group_title}（参照：{pl['references']}｜id：`{pb['id']}`）",
+                "",
+                f"- **核心钩与配速**：{sh['core_hook']}｜{sh['pacing_3_10_30']}（单章 {sh['target_words_band'][0]}–{sh['target_words_band'][1]} 字）",
+                f"- **处境模型**：{pl['plight_model']}",
+                f"- **推进与爽点引擎**：{pl['engine']}",
+                f"- **三线织网**：{pl['three_lines']}",
+                f"- **首选钩子配比**：{pl['platinum_hook_mix']}",
+                f"- **中期陷阱与死穴红线**：{rv['midgame_trap']} {rv['platinum_redlines']}",
+                "",
+            ]
+        else:
+            lines += [f"### {group_title}", ""]
+            for pb in items:
+                pl = pb["planner_only"]
+                rv = pb["reviewer_only"]
+                sh = pb["shared_fields"]
+                lines += [
+                    f"- **{pl['sub_title']}**（参照：{pl['references']}｜id：`{pb['id']}`｜单章 {sh['target_words_band'][0]}–{sh['target_words_band'][1]} 字）",
+                    f"  - **核心钩与配速**：{sh['core_hook']}｜{sh['pacing_3_10_30']}",
+                    f"  - **处境模型**：{pl['plight_model']}",
+                    f"  - **推进与爽点引擎**：{pl['engine']}",
+                    f"  - **三线织网**：{pl['three_lines']}",
+                    f"  - **首选钩子配比**：{pl['platinum_hook_mix']}",
+                    f"  - **中期陷阱与死穴红线**：{rv['midgame_trap']} {rv['platinum_redlines']}",
+                ]
+            lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 def evolution():
     e = REG["evolution"]
     rows = ["| 档 | 改什么 | 怎么生效 |", "|---|---|---|"] + [f"| {t['tier']} | {t['what']} | {t['how']} |" for t in e["tiers"]]
@@ -288,22 +336,11 @@ def targets():
         t, "memory-rules", memory_rules(), w), "memory-roles", memory_roles(), w), "handoff-visibility", handoff_visibility(), w)
     yield "skills/ncc/references/loops.md", lambda t, w: fill(t, "evolution", evolution(), w)
     yield "skills/ncc-new/references/worldbuilding.md", lambda t, w: fill(t, "setting-catalog", setting_catalog(), w)
+    yield "skills/ncc-new/references/platinum-playbooks.md", lambda t, w: fill(t, "platinum-playbooks", platinum_playbooks(), w)
     yield "skills/ncc-deconstruct/references/transfer.md", lambda t, w: fill(t, "technique-roles", technique_roles(), w)
     yield "docs/designs/deconstruction/contracts.md", lambda t, w: fill(t, "decon-contracts", deconstruction_contracts(), w)
     for name, r in REG["roles"].items():
         yield f"agents/{name}.md", lambda t, w, r=r: frontmatter(frontmatter(t, "description", q(r["description"]), w), "color", r["color"], w)
-    for name, r in REG['development']['roles'].items():
-        def engineering_agent(t, w, r=r):
-            t = frontmatter(frontmatter(t, 'description', q(r['description']), w), 'color', r['color'], w)
-            skill = r['skill']
-            return fill(t, 'role-skill', '专业技能：`skills/' + skill + '/SKILL.md`。', w)
-        yield f"agents/{name}.md", engineering_agent
-    rows = ['| 角色 | 专业技能 | 按影响触发 | 必交付字段 |', '|---|---|---|---|']
-    for name, role in REG['development']['roles'].items():
-        skill = role['skill']
-        rows.append('| ' + name + '（' + role['label'] + '） | [' + skill + '](../../' + skill + '/SKILL.md) | ' + '、'.join(role['effects']) + ' | ' + '、'.join(role['outputs']) + ' |')
-    generated_roles = '\n'.join(rows)
-    yield 'skills/ncc-dev/references/roles.md', lambda t, w: fill(t, 'engineering-roles', generated_roles, w)
     for name, c in REG["commands"].items():
         def cmd(t, w, c=c):
             t = frontmatter(t, "description", q(c["description"]), w)

@@ -1,0 +1,414 @@
+// 全局 ER（产品层 erd.dbml；负责人 dba）。
+// 权威 ORM 来源：src/ncc_data/persistence/models.py（共 19 张 PostgreSQL 物理表）。
+// 固定双库契约：线上正式库 ncc-pro，本地与测试库 ncc-dev（同连接）。
+
+Project ncc_studio {
+  database_type: 'PostgreSQL'
+  Note: 'NCC 创作后台与小说知识底座全局数据模型（对应 Alembic head 8a9c4b1e2f30）'
+}
+
+TableGroup identity_and_access {
+  ncc_user
+  ncc_session
+  ncc_login_attempt
+  ncc_scope
+  ncc_membership
+}
+
+TableGroup knowledge_and_revisions {
+  ncc_definition
+  ncc_entity
+  ncc_revision
+}
+
+TableGroup temporal_facts {
+  ncc_fact
+}
+
+TableGroup changes_audit_and_exchange {
+  ncc_change
+  ncc_receipt
+  ncc_audit
+  ncc_attachment
+  ncc_import
+}
+
+TableGroup creation_and_quality {
+  ncc_job
+  ncc_assessment
+  ncc_feedback
+  ncc_calibration
+  ncc_delegation
+}
+
+Table ncc_user {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  username varchar(128) [not null, unique]
+  password_hash text [not null]
+  active boolean [not null, default: true]
+  admin boolean [not null, default: false]
+  must_change_credentials boolean [not null, default: false]
+
+  Note: '一行 = 一个后台或 CLI 协作账号（上下文：身份与范围授权）'
+}
+
+Table ncc_session {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  user_id varchar(36) [not null]
+  token_hash varchar(64) [not null, unique]
+  csrf_hash varchar(64) [not null]
+  expires_at timestamptz [not null]
+  revoked boolean [not null, default: false]
+  kind varchar(16) [not null, default: 'browser']
+  scope_id varchar(36) [null]
+  actions jsonb [null]
+
+  indexes {
+    user_id
+  }
+  Note: '一行 = 一个浏览器会话或绑定范围的自动化凭据（上下文：身份与范围授权）'
+}
+
+Table ncc_login_attempt {
+  key varchar(64) [pk]
+  failures integer [not null, default: 0]
+  window_at timestamptz [not null]
+
+  Note: '一行 = 一个登录失败限流窗口计数（上下文：身份与范围授权）'
+}
+
+Table ncc_scope {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  name varchar(256) [not null]
+  kind varchar(32) [not null]
+  owner_id varchar(36) [null]
+  parent_id varchar(36) [null]
+  base_id varchar(36) [null]
+  base_version bigint [null]
+  version bigint [not null, default: 0, note: 'CHECK version >= 0；行锁串行推进范围提交前沿']
+  config jsonb [not null]
+
+  Note: '一行 = 一部作品、资料库、世界观或陈列库范围（上下文：身份与范围授权）'
+}
+
+Table ncc_membership {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  user_id varchar(36) [not null]
+  actions jsonb [not null]
+
+  indexes {
+    scope_id
+    user_id
+    (scope_id, user_id) [unique]
+  }
+  Note: '一行 = 某用户在某范围内的动作权限授予记录（上下文：身份与范围授权）'
+}
+
+Table ncc_definition {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  key varchar(128) [not null]
+  version integer [not null]
+  spec jsonb [not null, note: '类型化属性、关系与校验规格扩展点']
+
+  indexes {
+    scope_id
+    (scope_id, key, version) [unique]
+  }
+  Note: '一行 = 某范围内一个领域类型的不可变定义版本（上下文：定义与知识修订核心）'
+}
+
+Table ncc_entity {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  kind varchar(128) [not null]
+  current_version bigint [not null]
+  name varchar(512) [not null]
+  data jsonb [not null]
+  text text [not null]
+  deleted boolean [not null, default: false]
+  secret boolean [not null, default: false]
+  search_vector tsvector [null]
+
+  indexes {
+    scope_id
+    kind
+    search_vector [name: 'ix_entity_search', type: gin]
+  }
+  Note: '一行 = 范围内一个创作实体（卷、章、人物、设定、伏笔等）的当前态投影（上下文：定义与知识修订核心）'
+}
+
+Table ncc_revision {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  entity_id varchar(36) [not null]
+  version bigint [not null]
+  body jsonb [not null]
+  content_hash varchar(64) [not null]
+  change_id varchar(36) [not null]
+
+  indexes {
+    scope_id
+    entity_id
+    (scope_id, entity_id, version) [unique]
+  }
+  Note: '一行 = 某实体在某提交版本下的只追加不可变修订快照（上下文：定义与知识修订核心）'
+}
+
+Table ncc_fact {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  subject_id varchar(36) [not null]
+  predicate varchar(128) [not null]
+  category varchar(32) [not null, default: 'fact']
+  object_id varchar(36) [null]
+  value jsonb [not null]
+  calendar varchar(128) [null]
+  world_from numeric(38,12) [null]
+  world_to numeric(38,12) [null, note: 'CHECK world_to > world_from']
+  chapter_id varchar(36) [null]
+  recorded_from bigint [not null]
+  recorded_to bigint [null, note: 'CHECK recorded_to > recorded_from']
+  supersedes varchar(36) [null]
+  secret boolean [not null, default: false]
+  source jsonb [not null]
+  change_id varchar(36) [not null]
+
+  indexes {
+    scope_id
+    subject_id
+    predicate
+    object_id
+    (scope_id, recorded_from, recorded_to) [name: 'ix_fact_history']
+  }
+  Note: '一行 = 一条双时态关系或状态断言（上下文：双时态事实与关系）'
+}
+
+Table ncc_change {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  title varchar(256) [not null]
+  base_version bigint [not null]
+  draft_version integer [not null, default: 1]
+  operations jsonb [not null]
+  state varchar(32) [not null, default: 'draft']
+  validation jsonb [not null]
+  approved_hash varchar(64) [null]
+  approver_id varchar(36) [null]
+  applied_version bigint [null]
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 一批待审或已应用的原子变更集（上下文：变更幂等与审计交换）'
+}
+
+Table ncc_receipt {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  key varchar(128) [not null]
+  request_hash varchar(64) [not null]
+  result jsonb [not null]
+
+  indexes {
+    (scope_id, actor_id, key) [unique]
+  }
+  Note: '一行 = 某写请求在某范围和主体下的持久化幂等回执（上下文：变更幂等与审计交换）'
+}
+
+Table ncc_audit {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  action varchar(64) [not null]
+  version bigint [not null]
+  detail jsonb [not null]
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 一条只追加不可变操作审计记录（上下文：变更幂等与审计交换）'
+}
+
+Table ncc_attachment {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  requires_secret boolean [not null, default: true]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  name varchar(256) [not null]
+  media_type varchar(128) [not null]
+  digest varchar(64) [not null]
+  data bytea [not null]
+  purpose varchar(32) [not null, default: 'source']
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 一份受管二进制附件（地图栅格底图、导入包原件等）（上下文：变更幂等与审计交换）'
+}
+
+Table ncc_import {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  attachment_id varchar(36) [not null]
+  base_version bigint [not null]
+  state varchar(32) [not null, default: 'preview']
+  mapping jsonb [not null]
+  plan jsonb [not null]
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 一次带映射与预览计划的批量导入任务（上下文：变更幂等与审计交换）'
+}
+
+Table ncc_job {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  kind varchar(32) [not null]
+  state varchar(32) [not null, default: 'queued']
+  payload jsonb [not null]
+  result jsonb [not null]
+  progress jsonb [not null]
+  attempts integer [not null, default: 0]
+  lease_token varchar(36) [null]
+  lease_until timestamptz [null]
+  cancel_requested boolean [not null, default: false]
+  updated_at timestamptz [not null]
+
+  indexes {
+    scope_id
+    state
+  }
+  Note: '一行 = 一个由 Worker 按租约执行的异步创作或交换长任务（上下文：AI 创作与评分校准）'
+}
+
+Table ncc_assessment {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  entity_id varchar(36) [null]
+  content_hash varchar(64) [not null]
+  dependency_version bigint [not null]
+  scheme varchar(32) [not null]
+  policy_hash varchar(64) [not null]
+  evaluator varchar(128) [not null]
+  report jsonb [not null]
+  score numeric(4,1) [null]
+  verdict varchar(32) [not null]
+
+  indexes {
+    scope_id
+    entity_id
+  }
+  Note: '一行 = 一次版本与策略指纹绑定的 P1-P5 质量评估记录（上下文：AI 创作与评分校准）'
+}
+
+Table ncc_feedback {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  assessment_id varchar(36) [not null]
+  choice varchar(32) [not null]
+  note text [not null]
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 作者对某次质量评估的人工采用/拒绝反馈（上下文：AI 创作与评分校准）'
+}
+
+Table ncc_calibration {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  policy_hash varchar(64) [not null]
+  evaluator varchar(128) [not null]
+  scheme varchar(32) [not null]
+  report jsonb [not null]
+  active boolean [not null, default: false]
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 某评估器与评分策略组合在某范围的校准记录（上下文：AI 创作与评分校准）'
+}
+
+Table ncc_delegation {
+  id varchar(36) [pk]
+  created_at timestamptz [not null]
+  scope_id varchar(36) [not null]
+  actor_id varchar(36) [not null]
+  target_ids jsonb [not null]
+  schemes jsonb [not null]
+  expires_at timestamptz [not null]
+  remaining integer [not null]
+  revoked boolean [not null, default: false]
+  authorization jsonb [not null]
+
+  indexes {
+    scope_id
+  }
+  Note: '一行 = 作者授予的有范围、期限与次数上限的自动定稿试运行授权（上下文：AI 创作与评分校准）'
+}
+
+Ref: ncc_session.user_id > ncc_user.id
+Ref: ncc_session.scope_id > ncc_scope.id
+Ref: ncc_scope.owner_id > ncc_user.id
+Ref: ncc_scope.parent_id > ncc_scope.id
+Ref: ncc_scope.base_id > ncc_scope.id
+Ref: ncc_membership.scope_id > ncc_scope.id
+Ref: ncc_membership.user_id > ncc_user.id
+Ref: ncc_definition.scope_id > ncc_scope.id
+Ref: ncc_entity.scope_id > ncc_scope.id
+Ref: ncc_revision.scope_id > ncc_scope.id
+Ref: ncc_revision.entity_id > ncc_entity.id
+Ref: ncc_fact.scope_id > ncc_scope.id
+Ref: ncc_fact.subject_id > ncc_entity.id
+Ref: ncc_fact.object_id > ncc_entity.id
+Ref: ncc_fact.chapter_id > ncc_entity.id
+Ref: ncc_fact.supersedes > ncc_fact.id
+Ref: ncc_change.scope_id > ncc_scope.id
+Ref: ncc_change.actor_id > ncc_user.id
+Ref: ncc_change.approver_id > ncc_user.id
+Ref: ncc_receipt.scope_id > ncc_scope.id
+Ref: ncc_receipt.actor_id > ncc_user.id
+Ref: ncc_audit.scope_id > ncc_scope.id
+Ref: ncc_audit.actor_id > ncc_user.id
+Ref: ncc_job.scope_id > ncc_scope.id
+Ref: ncc_job.actor_id > ncc_user.id
+Ref: ncc_assessment.scope_id > ncc_scope.id
+Ref: ncc_assessment.actor_id > ncc_user.id
+Ref: ncc_assessment.entity_id > ncc_entity.id
+Ref: ncc_feedback.scope_id > ncc_scope.id
+Ref: ncc_feedback.actor_id > ncc_user.id
+Ref: ncc_feedback.assessment_id > ncc_assessment.id
+Ref: ncc_attachment.scope_id > ncc_scope.id
+Ref: ncc_attachment.actor_id > ncc_user.id
+Ref: ncc_import.scope_id > ncc_scope.id
+Ref: ncc_import.actor_id > ncc_user.id
+Ref: ncc_import.attachment_id > ncc_attachment.id
+Ref: ncc_calibration.scope_id > ncc_scope.id
+Ref: ncc_delegation.scope_id > ncc_scope.id
+Ref: ncc_delegation.actor_id > ncc_user.id

@@ -18,39 +18,29 @@ from ncc_data.domain.studio_catalog import (
     is_foreshadow_visible_at_cutoff,
     resolve_foreshadow_chapters,
 )
+from ncc_shared.capabilities import (
+    COMPILED_CAPABILITY_HASH,
+    flatten_market_playbook,
+    project_playbook_for_role,
+)
+from ncc_shared.capabilities import (
+    STAGE_ROLE_MAP as COMPILED_STAGE_ROLE_MAP,
+)
+from ncc_shared.capabilities import (
+    WRITER_GUARD_WORDS as COMPILED_WRITER_GUARD_WORDS,
+)
 from ncc_shared.errors import DomainError, require
 from ncc_shared.serialization import digest
 
 # Synchronized with workflow/registry/rules.json review_words (values + memory_extra)
-WRITER_GUARD_WORDS: tuple[str, ...] = (
-    "可判定率",
-    "critical",
-    "典型硬伤",
-    "诊断问句",
-    "para_max",
-    "硬伤",
-    "判据",
-    "阈值",
-    "评分",
-    "打分",
-    "扣分",
-    "审稿清单",
-)
+WRITER_GUARD_WORDS: tuple[str, ...] = COMPILED_WRITER_GUARD_WORDS
 
-ISOLATION_CAPABILITY_VERSION = 1
-STAGE_ROLE_MAP: dict[str, str] = {
-    "plan": "outliner",
-    "judge_plan": "story-editor",
-    "write": "writer",
-    "revise": "editor",
-    "judge": "pulse",
-    "judge_second": "pulse",
-    "judge_revision": "pulse",
-    "reader": "reader",
-}
+ISOLATION_CAPABILITY_VERSION = 2
+STAGE_ROLE_MAP: dict[str, str] = dict(COMPILED_STAGE_ROLE_MAP)
 CAPABILITY_HASH: str = digest(
     {
         "isolation_version": ISOLATION_CAPABILITY_VERSION,
+        "compiled_capability_hash": COMPILED_CAPABILITY_HASH,
         "writer_guard_words": list(WRITER_GUARD_WORDS),
         "stage_role_map": STAGE_ROLE_MAP,
     }
@@ -89,7 +79,7 @@ WRITER_PUBLIC_CURRENT_DATA_KEYS = frozenset(
 )
 
 RESTRICTED_PROSE_STAGES = frozenset({"write", "revise", "reader"})
-PROSE_JUDGE_STAGES = frozenset({"judge", "judge_second", "judge_revision"})
+PROSE_JUDGE_STAGES = frozenset({"judge", "judge_continuity", "judge_second", "judge_revision"})
 
 
 def is_chapter_target(kind: str | None) -> bool:
@@ -344,11 +334,25 @@ def sanitize_producer_guidance_for_stage(
         else None
     )
     founding = founding if isinstance(founding, dict) else {}
+    raw_pb = raw_guidance.get("playbook")
+    pb_id = (
+        str(raw_pb.get("id") or "").strip()
+        if isinstance(raw_pb, dict)
+        else ""
+    )
+    if not pb_id and isinstance(scope_config, dict):
+        mkt_cfg = scope_config.get("studio_market")
+        if isinstance(mkt_cfg, dict):
+            pb_id = str(mkt_cfg.get("playbook_id") or "").strip()
 
     if stage in {"plan", "judge_plan"}:
         out = copy.deepcopy(raw_guidance)
         if founding:
             out["founding"] = copy.deepcopy(founding)
+        if pb_id:
+            role_pb = project_playbook_for_role(pb_id, STAGE_ROLE_MAP.get(stage, "outliner"))
+            if role_pb:
+                out["playbook"] = {**flatten_market_playbook(role_pb), **role_pb}
         return out or None
 
     if stage in {"write", "revise"}:
@@ -371,8 +375,9 @@ def sanitize_producer_guidance_for_stage(
         safe_playbook = None
         playbook = raw_guidance.get("playbook")
         if isinstance(playbook, dict):
-            # Never feed poison_list or midgame_trap to write/revise
-            safe_playbook = {
+            # Never feed poison_list, midgame_trap, planner_only, or reviewer_only to write/revise
+            projected_w = project_playbook_for_role(str(playbook.get("id") or ""), "writer")
+            safe_playbook = projected_w or {
                 "id": playbook.get("id"),
                 "name": playbook.get("name"),
                 "target_words_band": copy.deepcopy(playbook.get("target_words_band")),
@@ -403,6 +408,13 @@ def sanitize_producer_guidance_for_stage(
             style_clean, _ = strip_inline_secret_sections(style_anchor)
             out["style_anchor"] = style_clean
         return out or None
+
+    if stage in PROSE_JUDGE_STAGES:
+        if pb_id:
+            role_pb = project_playbook_for_role(pb_id, STAGE_ROLE_MAP.get(stage, "pulse"))
+            if role_pb:
+                return {"playbook": role_pb}
+        return None
 
     # reader gets ZERO production materials
     if stage == "reader":
@@ -555,6 +567,38 @@ def collect_isolation_canaries(
         for t in (future_outline_texts or [])
         if isinstance(t, str) and len(t.strip()) >= 4
     ]
+    if isinstance(scope_config, dict) and cutoff_order is not None:
+        plight_cfg = scope_config.get("studio_plight")
+        if isinstance(plight_cfg, dict):
+            candidates_pl = [plight_cfg.get("current"), *(plight_cfg.get("history") or [])]
+            for snap in candidates_pl:
+                if not isinstance(snap, dict):
+                    continue
+                s_cid = str(snap.get("since_chapter_id") or "").strip()
+                s_ch = (
+                    book_orders.get(s_cid)
+                    if (s_cid and s_cid in book_orders)
+                    else snap.get("since_ch")
+                )
+                if isinstance(s_ch, int) and not isinstance(s_ch, bool) and s_ch > cutoff_order:
+                    for fk in ("overhead", "peers", "shortfall", "leverage"):
+                        s = str(snap.get(fk) or "").strip()
+                        if len(s) >= 4:
+                            future_markers.append(s)
+        for u in scope_config.get("studio_units") or []:
+            if not isinstance(u, dict):
+                continue
+            u_cid = str(u.get("start_chapter_id") or "").strip()
+            u_start = (
+                book_orders.get(u_cid)
+                if (u_cid and u_cid in book_orders)
+                else u.get("start")
+            )
+            if isinstance(u_start, int) and not isinstance(u_start, bool) and u_start > cutoff_order:
+                for fk in ("countdown", "milestone", "title"):
+                    s = str(u.get(fk) or "").strip()
+                    if len(s) >= 4:
+                        future_markers.append(s)
 
     return {
         "unrevealed_truths": list(dict.fromkeys(unrevealed_truths)),
@@ -696,7 +740,7 @@ def filter_source_entity_for_stage(
         return None
     kind = str(obj.get("kind") or "").strip()
     is_restricted = stage in RESTRICTED_PROSE_STAGES
-    is_prose_judge = stage in {"judge", "judge_second", "judge_revision"}
+    is_prose_judge = stage in PROSE_JUDGE_STAGES
     chapter_scoped = is_chapter_target(target_kind)
 
     if is_restricted or is_prose_judge:
@@ -763,7 +807,16 @@ def redact_derived_job_result(result: dict, *, clipped_source_ids: list[str]) ->
     if clipped_source_ids:
         out["clipped_source_ids"] = sorted(set([*(out.get("clipped_source_ids") or []), *clipped_source_ids]))
 
-    for key in ("plan", "draft", "revision_before", "revision_prior_evaluation", "plan_evaluation", "summary"):
+    for key in (
+        "plan",
+        "draft",
+        "revision_before",
+        "revision_prior_evaluation",
+        "plan_evaluation",
+        "mechanical_precheck",
+        "pending_continuity",
+        "summary",
+    ):
         if key in out:
             out[key] = {"redacted": True, "reason": "source_revoked"} if isinstance(out[key], dict) else "[已因跨范围来源撤权脱敏]"
 
@@ -778,6 +831,7 @@ def redact_derived_job_result(result: dict, *, clipped_source_ids: list[str]) ->
                     "hash": cand.get("hash"),
                     "scheme": cand.get("scheme"),
                     "assessment_id": cand.get("assessment_id"),
+                    "continuity_assessment_id": cand.get("continuity_assessment_id"),
                     "text": "",
                     "data": {},
                     "claims": [],

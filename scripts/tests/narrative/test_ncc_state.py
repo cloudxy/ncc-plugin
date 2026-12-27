@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 TEST_ROOT = Path(__file__).resolve().parents[1]
@@ -681,7 +682,7 @@ class TestLearning(Base):
         self.assertEqual((data["version"], data["settings"]["typicalChapterCount"]), (2, [200, 400]))
         for it in data["items"]:
             if it["value"] == "都市诡异":
-                it["last"] = "2025-10-01T00:00:00"          # 一年前：按 180 天半衰期约剩四分之一
+                it["last"] = (datetime.now() - timedelta(days=365)).isoformat(timespec="seconds")  # 一年前：按 180 天半衰期约剩四分之一
         prefs.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
         self.assertRegex(self.ok("pref", "show", root, "--key", "题材"), r"都市诡异 0\.[67]")
 

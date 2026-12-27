@@ -22,7 +22,6 @@ from pathlib import Path
 SCRIPTS_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SCRIPTS_ROOT))
 from ncclib.foundation.registry import RegistryError, load_registry
-from dev.routing.development import role_reads
 
 ROOT = SCRIPTS_ROOT.parent
 try:
@@ -319,41 +318,24 @@ def check_manifests(root, bad):
 
 
 def check_registry(bad):
-    development = REG.get('development', {})
-    engineering = development.get('roles', {})
-    professional_skills = set()
-    if set(engineering) & set(REG['roles']):
-        bad.append('工程角色不得混入创作角色域')
-    for role in set(REG["roles"]) | set(engineering):
-        if not (ROOT / "agents" / f"{role}.md").is_file():
+    for role in REG["roles"]:
+        source = ROOT / "agents" / f"{role}.md"
+        if not source.is_file():
             bad.append(f"缺 agents/{role}.md")
-    extra = {p.stem for p in (ROOT / "agents").glob("*.md")} - set(REG["roles"]) - set(engineering)
+            continue
+        for mount in ('.claude/agents', '.agents/agents', '.grok/agents'):
+            link = ROOT / mount / f"{role}.md"
+            if not link.is_symlink():
+                bad.append(f"缺项目级软链：{mount}/{role}.md")
+                continue
+            try:
+                if Path(link.readlink()).is_absolute() or not link.exists() or link.resolve() != source.resolve():
+                    bad.append(f"项目级软链断裂或目标不符：{mount}/{role}.md")
+            except (OSError, RuntimeError):
+                bad.append(f"项目级软链无法解析：{mount}/{role}.md")
+    extra = {p.stem for p in (ROOT / "agents").glob("*.md")} - set(REG["roles"])
     if extra:
         bad.append(f"agents 里有注册表没有的角色：{sorted(extra)}")
-    for role, definition in engineering.items():
-        try:
-            resources = role_reads(definition)
-        except ValueError as exc:
-            bad.append('工程角色专业技能：' + role + ': ' + str(exc))
-            continue
-        skill = definition['skill']
-        if skill in professional_skills or skill in {c['skill'] for c in REG['commands'].values()}:
-            bad.append('工程专业技能必须独立归属：' + skill)
-        professional_skills.add(skill)
-        for name in resources:
-            if not (ROOT / name).is_file() or not owned(ROOT / name):
-                bad.append('工程技能资料缺失或越界：' + role + ': ' + name)
-        if not definition.get('outputs') or not definition.get('effects') or not definition.get('reads'):
-            bad.append('工程角色缺少触发/交付/读取定义：' + role)
-        if not {'agents/' + role + '.md', 'skills/ncc-dev/references/roles.md'} <= set(definition.get('reads', [])):
-            bad.append('工程角色未读取本角色或共用执行协议：' + role)
-        if set(definition.get('effects', [])) - set(development.get('effects', {})):
-            bad.append('工程角色含未知影响类型：' + role)
-        for mount in ('.claude/agents', '.agents/agents', '.grok/agents'):
-            link = ROOT / mount / (role + '.md')
-            source = ROOT / 'agents' / (role + '.md')
-            if not link.is_symlink() or Path(link.readlink()).is_absolute() or not link.exists() or link.resolve() != source.resolve():
-                bad.append('工程角色项目级挂载错误：' + str(link.relative_to(ROOT)))
     for c, v in REG["commands"].items():
         if not owned(ROOT / "commands" / f"{c}.md"):
             bad.append(f"命令源指向仓外：commands/{c}.md")
@@ -363,7 +345,7 @@ def check_registry(bad):
             bad.append(f"缺 commands/{c}.md")
         if not (ROOT / "skills" / v["skill"] / "SKILL.md").is_file():
             bad.append(f"缺 skills/{v['skill']}/SKILL.md")
-    registered_skills = {v["skill"] for v in REG["commands"].values()} | professional_skills
+    registered_skills = {v["skill"] for v in REG["commands"].values()}
     extra_commands = {p.stem for p in (ROOT / "commands").glob("*.md")} - set(REG["commands"])
     extra_skills = {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()} - registered_skills
     if extra_commands:
@@ -383,10 +365,6 @@ def check_registry(bad):
                     bad.append(f"项目级软链断裂或目标不符：{mount}/{name}")
             except (OSError, RuntimeError):
                 bad.append(f"项目级软链无法解析：{mount}/{name}")
-    if "ncc-dev" in REG["commands"]:
-        flow = ROOT / "docs/engineering/workflow.md"
-        if not flow.is_file() or not owned(flow):
-            bad.append("开发入口无法定位仓内 docs/engineering/workflow.md")
     for f in WRITER_READABLE:
         s = (ROOT / f).read_text(encoding="utf-8")
         for w in REVIEW_WORDS:
@@ -449,14 +427,7 @@ def check_vocab_copies(md, bad):
 def check_budget(bad, report):
     lb = REG["load_budget"]
     cards = sorted((nws(p) for p in (ROOT / "skills/ncc/references/domains").glob("A*.md")), reverse=True)
-    engineering_reads = {}
-    for name, definition in REG.get('development', {}).get('roles', {}).items():
-        try:
-            engineering_reads[name] = role_reads(definition)
-        except ValueError as exc:
-            bad.append('工程技能读取契约：' + name + ': ' + str(exc))
-    reads_by_role = {**lb['reads'], **engineering_reads}
-    for role, reads in reads_by_role.items():
+    for role, reads in lb['reads'].items():
         total = 0
         for f in reads:
             if f.startswith("domains:"):
@@ -469,11 +440,35 @@ def check_budget(bad, report):
         report.append((role, total, cap))
         if total > cap:
             bad.append(f"读取量超上限：{role} {total} > {cap}")
-        if role in REG["roles"] or role in REG.get('development', {}).get('roles', {}):
+        if role in REG["roles"]:
             s = (ROOT / "agents" / f"{role}.md").read_text(encoding="utf-8")
             for m in re.finditer(r"`((?:skills|workflow)/[^`\s]+?\.md)`", s):
                 if m.group(1) not in reads:
                     bad.append(f"agents/{role}.md 要读 {m.group(1)}，但它不在 load_budget 的读取清单里")
+
+
+def check_capabilities(bad):
+    """核验 12 角色能力编译产物与源文件一致且满足写手铁律九隔离。"""
+    from dev.builders.build_capabilities import (
+        OUTPUT_PATH,
+        compile_capabilities,
+        serialize_capabilities,
+        verify_writer_guard,
+    )
+
+    if not OUTPUT_PATH.is_file():
+        bad.append(f"缺少编译能力清单：{rel(OUTPUT_PATH)}（运行 python3 scripts/dev/builders/build_capabilities.py）")
+        return
+    try:
+        expected = compile_capabilities(ROOT)
+    except SystemExit as exc:
+        bad.append(f"能力清单编译失败：{exc}")
+        return
+    guard_words = tuple(dict.fromkeys(list(REG["review_words"]["values"]) + list(REG["review_words"]["memory_extra"])))
+    for err in verify_writer_guard(expected, guard_words):
+        bad.append(f"能力清单铁律九违规：{err}")
+    if OUTPUT_PATH.read_text(encoding="utf-8") != serialize_capabilities(expected):
+        bad.append(f"能力清单陈旧：{rel(OUTPUT_PATH)}（运行 python3 scripts/dev/builders/build_capabilities.py 重新生成）")
 
 
 def main():
@@ -487,6 +482,7 @@ def main():
     check_versions(files, bad)
     check_vocab_copies(md, bad)
     check_budget(bad, report)
+    check_capabilities(bad)
     if "-v" in sys.argv[1:]:
         for role, total, cap in report:
             print(f"{role:16s} {total:6d} / {cap}")

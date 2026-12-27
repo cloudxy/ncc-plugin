@@ -236,6 +236,7 @@ class CreationInput(Strict):
     commons_refs: list[CrossScopeRef] = Field(default_factory=list, max_length=20)
     builtin_commons_ids: list[str] = Field(default_factory=list, max_length=20)
     market_playbook_id: str | None = Field(default=None, max_length=64)
+    independent_continuity: bool | None = None
 
 
 class ReorderItem(Strict):
@@ -410,6 +411,56 @@ class UserUpdateInput(Strict):
 
 class StudioMapConfigInput(Strict):
     basemap_attachment_id: str | None = Field(default=None, max_length=64)
+
+
+class StudioPlightSnapshotInput(Strict):
+    overhead: str = Field(default="", max_length=1000)
+    peers: str = Field(default="", max_length=1000)
+    shortfall: str = Field(default="", max_length=1000)
+    leverage: str = Field(default="", max_length=1000)
+    since_ch: int | None = Field(default=None, ge=1)
+    until_ch: int | None = Field(default=None, ge=1)
+    since_chapter_id: str | None = Field(default=None, max_length=64)
+    until_chapter_id: str | None = Field(default=None, max_length=64)
+
+
+class StudioPlightInput(Strict):
+    current: StudioPlightSnapshotInput | None = None
+    history: list[StudioPlightSnapshotInput] = Field(default_factory=list, max_length=100)
+    cleared_ch: int | None = Field(default=None, ge=1)
+
+
+class StudioUnitItemInput(Strict):
+    id: str = Field(min_length=1, max_length=32)
+    studio_id: str | None = Field(default=None, max_length=64)
+    start: int = Field(ge=1)
+    end: int | None = Field(default=None, ge=1)
+    title: str = Field(default="", max_length=256)
+    status: Literal["open", "closed"] = "open"
+    countdown: str = Field(default="", max_length=500)
+    milestone: str = Field(default="", max_length=500)
+    arc_ch: int | None = Field(default=None, ge=1)
+    start_chapter_id: str | None = Field(default=None, max_length=64)
+    end_chapter_id: str | None = Field(default=None, max_length=64)
+    arc_chapter_id: str | None = Field(default=None, max_length=64)
+    opened_at: str | None = Field(default=None, max_length=64)
+    closed_at: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if self.end is not None and self.end < self.start:
+            raise ValueError("单元结束章不能早于起始章")
+        if self.arc_ch is not None and self.arc_ch < self.start:
+            raise ValueError("弧光章不能早于单元起始章")
+        return self
+
+
+class StudioUnitsInput(Strict):
+    units: list[StudioUnitItemInput] = Field(default_factory=list, max_length=200)
+
+
+class StudioReviewConfigInput(Strict):
+    independent_continuity: Literal["off", "auto", "always"] = "off"
 
 
 class DelegationInput(Strict):

@@ -80,3 +80,89 @@ def evaluate_report(policy, policy_hash, scheme, content, raw, sources=()):
         "report": {**raw, "dimensions": normalized},
         "dimension_floor_failed": floor,
     }
+
+
+def evaluate_continuity_report(policy_hash, content, raw, sources=(), *, min_decidable=0.8):
+    """Deterministic validator for independent continuity hard-defect audit reports."""
+    def incomplete(reason):
+        return {
+            "score": None,
+            "verdict": "incomplete",
+            "hard": "unknown",
+            "decidable": 0.0,
+            "errors": [reason],
+            "policy_hash": policy_hash,
+            "report": raw if isinstance(raw, dict) else {},
+        }
+
+    if not isinstance(raw, dict):
+        return incomplete("硬伤审计报告不是JSON对象")
+    allowed_keys = {"hard", "coverage", "decidable", "observations", "summary", "suggestions"}
+    if set(raw) - allowed_keys:
+        return incomplete("硬伤审计报告含未注册字段")
+    hard_val = raw.get("hard")
+    if hard_val not in {"pass", "fail", "unknown"}:
+        return incomplete("硬伤结论无效")
+    coverage = raw.get("coverage")
+    if coverage not in {"complete", "incomplete"}:
+        return incomplete("硬伤覆盖状态无效")
+    summary = raw.get("summary")
+    if not isinstance(summary, str) or not 0 < len(summary.strip()) <= 4000:
+        return incomplete("硬伤审计缺少有效总结")
+    observations = raw.get("observations", [])
+    if not isinstance(observations, list) or len(observations) > 100:
+        return incomplete("硬伤问题清单无效")
+    suggestions = raw.get("suggestions", [])
+    if not isinstance(suggestions, list) or len(suggestions) > 20 or not all(isinstance(s, str) for s in suggestions):
+        return incomplete("硬伤修改建议无效")
+
+    raw_decidable = raw.get("decidable")
+    if raw_decidable is None:
+        decidable = 1.0 if coverage == "complete" else 0.0
+    else:
+        try:
+            dec_val = Decimal(str(raw_decidable))
+        except (InvalidOperation, ValueError):
+            return incomplete("可判定率不是合法数值")
+        if not dec_val.is_finite() or dec_val < 0 or dec_val > 1:
+            return incomplete("可判定率超出 0 至 1 范围")
+        decidable = float(dec_val)
+
+    for obs in observations:
+        if not isinstance(obs, dict) or obs.get("severity") not in {"critical", "major", "minor"}:
+            return incomplete("硬伤问题严重度无效")
+        quote = obs.get("quote")
+        reason = obs.get("reason")
+        if (
+            not isinstance(quote, str)
+            or not quote
+            or not any(quote in text for text in (content, *sources))
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            return incomplete("硬伤问题缺少可定位原文或具体理由")
+
+    has_blocking_obs = any(x["severity"] in {"critical", "major"} for x in observations)
+    if hard_val == "fail" or has_blocking_obs:
+        verdict = "blocked"
+    elif hard_val == "unknown" or coverage != "complete" or decidable < min_decidable:
+        verdict = "incomplete"
+    else:
+        verdict = "pass"
+
+    normalized_report = {
+        "hard": hard_val,
+        "coverage": coverage,
+        "decidable": round(decidable, 4),
+        "observations": observations,
+        "summary": summary.strip(),
+        "suggestions": suggestions,
+    }
+    return {
+        "score": None,
+        "verdict": verdict,
+        "hard": hard_val,
+        "decidable": round(decidable, 4),
+        "policy_hash": policy_hash,
+        "report": normalized_report,
+    }

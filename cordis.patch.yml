@@ -1,6 +1,6 @@
 # DeepSeek Harness (DSH) bundle overlay for ncc-workflow.
 # Registers the packaged skills/ directory as an isolated host-plane skill
-# provider so all 12 ncc* skills are available across TUI, Web presets, and
+# provider so all 7 ncc* skills are available across TUI, Web presets, and
 # headless profiles, and disappear cleanly when the bundle is disabled.
 
 - insert:
