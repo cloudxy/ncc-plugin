@@ -198,5 +198,18 @@ MCP采用[官方Python SDK](https://github.com/modelcontextprotocol/python-sdk)�
 | [sdlc-workflow — cloudxy](https://github.com/cloudxy/sdlc-plugins) | 作者自有项目 | 角色帽职责分离（PM/Designer/Architect/Backend/Frontend/QA）、PRD-GWT 规格、页面六态×控件七态契约、分开滑动壳层与并行无冲突切片 | 转化为[产品层规格基线](docs/product/README.md)、双代理无冲突并行实施切片及壳层独立滚动防呆；不引入外部打包依赖 |
 | [novelWriter — Veronica Berglyd Olsen](https://github.com/vkbo/novelWriter) | GPL-3.0（仅借布局思想，零代码引用） | 左侧分层故事树（卷/章层级导航与字数状态）＋中间低干扰稿纸＋右侧上下文检视面板＋专注写作视图 | 转化为创作台（`/work`）三栏可折叠书案、左栏卷章与细纲树、一键专注模式与实时字数目标进度；舍弃其桌面 Qt 文件格式 |
 | [Manuskript — Olivier Keshavjee 等](https://github.com/olivierkes/manuskript) | GPL-3.0（仅借大纲思想，零代码引用） | 雪花法从核心命题到卷纲、章节索引卡片墙（Corkboard）与剧情线对照的渐进式规划体验 | 转化为「大纲与暗线」（`/blueprint`）的总纲走向、细纲卡片墙与按卷/剧情线/状态轻量聚合排序 |
+
+## 写作工艺内化与 Top 5 小说创作插件融合（2026-12-29）
+
+本轮围绕[写作工艺内化与小说创作质量效率升级方案](docs/designs/writing/craft-and-ecosystem-upgrade.md)，综合对照全网点赞与收藏数最高的五套开源小说创作插件，并将作者自有长期积累的多体裁写作方法与跨题材叙事母本彻底提炼、脱敏、原生内化为 `ncc-workflow` 内置工艺引擎与资源包（不硬编码或挂载任何外部本机目录）。全部参考项目与可选本地增强工具均登记于 [vendor/README.md](vendor/README.md)，绝不进入受管依赖或打包锁文件。
+
+| 来源与作者 | 许可与隔离边界 | 吸收的核心长板 | NCC 落点与自研实现 |
+|---|---|---|---|
+| [Narcooo/inkos](https://github.com/Narcooo/inkos) | AGPL-3.0（**仅借架构思想，零源码复制**） | MD/JSON 真相源 + 可重建 SQLite FTS5 内存检索投影；落笔前 IF 多分支剧情风险推演；多体裁创作模式路由 | `hybrid_recall.py` 内存 FTS5 别名召回、`schemes.py` 分支推演、`routing.py` 三入口八篇幅路由 |
+| [zenstory-ai/oh-story-claudecode](https://github.com/zenstory-ai/oh-story-claudecode) | MIT | 作者真相 vs 读者认知双时间线信息差账本；免 DB 本地只读仪表盘增强；退化与套话刚性检测 | `schemes.py` 双时间线信息差审计、`delivery.py` 离线 HTML 看板升级、`mechanical.py` 深层句法去 AI 四刀 |
+| [lingfengQAQ/webnovel-writer](https://github.com/lingfengQAQ/webnovel-writer) | GPL-3.0（**仅借架构思想，零源码复制**） | 写后事务化候选实体/别名/状态变动抽取入账；Strand Weave 主线/暗线/情感三线编织节拍监控 | `autocommit.py` 排他锁与候选入账、`schemes.py` 三线编织仪 |
+| [PenglongHuang/chinese-novelist-skill](https://github.com/PenglongHuang/chinese-novelist-skill) | MIT | 渐进式问答与偏好沉淀；连续同质章尾钩子防重复提醒 | `chapter_check.py` 连续钩子防重复检测、`prose_craft.py` 作者改稿 `learn-diff` 文笔蒸馏 |
+| [LiPu-jpg/Openwrite](https://github.com/LiPu-jpg/Openwrite) | Apache-2.0 | 细粒度创作语义只读 MCP 工具；SHA 证据新鲜度绑定 | `src/ncc_data/mcp/server.py` 与 `access.py` 创作语义只读 MCP 扩展 |
+| 作者自有写作方法论与叙事母本沉淀 | 原生提炼内化进本插件内置资源（零外部路径依赖） | 3 入口×8 篇幅×9 渠道与 `delivery` 门禁隔离、深层去 AI 四病灶、五轮修订与倒列删留、九大急救剧本、千字逐段损益批注、13 套系统防崩原型、社会制度账本、八大领域权谋做局与 12 套四步场景感官组合包 | `src/ncc_shared/craft/` 原生工艺引擎与 `src/ncc_shared/resources/craft_substrate.json`（含铁律九角色裁剪，开箱即用） |
 | [bibisco — Andrea Feccomandi](https://github.com/andreafeccomandi/bibisco) | GPL-3.0（仅借人物与设定卡片思想，零代码引用） | 叙事学导向的人物深层档案（动机、冲突、心理与人物弧光演化）及场景/物品分类陈列 | 转化为「作品资料 / 万象设定」（`/materials`）的人物角色深度档案、六大创作领域胶囊聚合与卡片/表格双视图 |
 | [Pagekin — EthanYoQ](https://github.com/EthanYoQ/Pagekin) | GPL-3.0（仅借流程交互思想，零代码引用） | 蓝图→章节细纲→正文写作→审校定稿的分阶段可控 AI 辅助闭环，以及紧凑局部控制面板替代繁琐弹窗 | 转化为后端 `worker.py` 与创作台右栏的**可拆分/可合并五工序 AI 协同编排**（`plan / judge_plan / write / judge / revise`），保留出品人随时审核接管 |

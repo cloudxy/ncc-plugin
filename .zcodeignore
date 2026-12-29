@@ -20,6 +20,10 @@ _拆书库/
 docs/tasks/
 docs/evidence/
 
+# ===== 非受管外部借鉴参考、可选本地增强工具与软链挂载位（仅保留说明文档入仓）=====
+vendor/*
+!vendor/README.md
+
 # ===== ↑ 以上同步自 .gitignore（「从 .gitignore 同步」只重写以上部分）=====
 .git/
 .hg/

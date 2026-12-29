@@ -103,6 +103,27 @@ BODY = r"(?:指尖|指节|指腹|喉结|喉咙|呼吸|心跳|心脏|眼皮|睫�
 TIC = r"(?:微微|轻轻|一紧|一顿|一僵|一滞|一窒|泛白|发白|发紧|收紧|滚动|颤动|颤了|发颤|蜷缩|蜷起|绷紧|一跳|跳了一下|发麻|发凉|一沉|一松)"
 STOCK_REACTION = re.compile(BODY + r"[^。！？\n“”「」]{0,6}?" + TIC)
 
+BALANCED_ANTITHESIS_PATTERNS: dict[str, str] = {
+    "既……又……平衡状语": r"既(?:带着|有着|透着|显得|保留|保持|充满)[^，。！？\n]{1,18}[，,]\s*又(?:流露出|透出|带着|不失|藏着|显得|充满)",
+    "不仅是……更是……": r"不仅是[^，。！？\n]{1,20}[，,]\s*更是",
+    "平衡双形容词对偶": r"(?:平静|克制|温柔|冷漠|疏离|滚烫|炽热|决绝|脆弱|优雅|残忍|沉稳)而(?:又)?(?:疏离|克制|滚烫|炽热|决绝|脆弱|温柔|冷漠|坚定|优雅|残忍|从容)",
+}
+SAFE_METAPHOR_PATTERNS: dict[str, str] = {
+    "斑驳光影/窗棂": r"斑驳的(?:光影|窗棂|树影|墙面)",
+    "空气/时间凝固": r"(?:空气|时间)(?:仿佛|在这一刻|瞬间|似乎)?(?:凝固|静止)",
+    "冰雪消融/重锤/惊涛": r"在冰雪中消融|无声的(?:诉说|抗议|宣判|控诉)|像一记重锤敲在心上|眼底掀起了惊涛骇浪",
+}
+REGISTER_LEAK_PATTERNS: dict[str, str] = {
+    "译制腔/空泛抽象语": r"灵魂的共鸣|命运的馈赠|某种意义上来说|不得不承认的是|喔[，,]?老天|仿佛整个世界都安静了下来",
+}
+TAIL_MORALIZING_PATTERNS: dict[str, str] = {
+    "原来这就是……": r"原来这就是(?:所谓)?(?:人生|成长|人性|时代|宿命|江湖|命运)",
+    "或许这就是……的意义": r"或许[，,]?这(?:便|就)是[^。！？\n]{2,22}的(?:意义|答案|宿命|真谛|代价)",
+    "在这一刻升华/和解": r"在这一刻[^。！？\n]{0,20}(?:得到了升华|达成了和解|找到了真谛|归于圆满)",
+    "历史车轮/时代一粒灰": r"历史的车轮(?:滚滚向前)?|时代的一粒(?:灰|尘)",
+}
+PRINT_PLATFORMS = frozenset({"文学期刊", "实体出版", "豆瓣阅读"})
+
 
 def strip_md(text: str) -> str:
     return re.sub(r"^[#>*\-|`\s]+", "", text, flags=re.M)
@@ -296,6 +317,139 @@ def ai_findings_text(
     }
 
 
+def deep_syntax_findings(
+    raw_text: str,
+    *,
+    delivery: str = "连载",
+    platform: str = "",
+    era: str = "",
+    extra_cliches: Iterable[str] | None = None,
+) -> tuple[list[str], dict]:
+    """深层句法去 AI 四刀 + 载体排版呼吸检测（纯标准库，只告警与输出诊断明细）。"""
+    warns: list[str] = []
+    clean = strip_md(REV_LINE.sub("", raw_text or ""))
+    narr = narration_of(clean)
+
+    # 1. 一破均质句长催眠（连续 >=6 句落于 10-22 字且局部 CV < 0.20）
+    narr_sents = [s.strip() for s in re.split(r"[。！？!?…\n]+", narr) if len(HAN_RE.findall(s)) >= 4]
+    sent_lens = [len(HAN_RE.findall(s)) for s in narr_sents]
+    monotone_runs: list[dict] = []
+    idx = 0
+    while idx < len(sent_lens):
+        if 10 <= sent_lens[idx] <= 22:
+            end = idx
+            while end < len(sent_lens) and 10 <= sent_lens[end] <= 22:
+                end += 1
+            if end - idx >= 6:
+                window = sent_lens[idx:end]
+                mean_w = statistics.mean(window)
+                cv_w = statistics.pstdev(window) / mean_w if mean_w else 0.0
+                if cv_w < 0.20:
+                    monotone_runs.append(
+                        {
+                            "start_sentence": idx + 1,
+                            "count": end - idx,
+                            "cv": round(cv_w, 2),
+                            "sample": narr_sents[idx][:28],
+                        }
+                    )
+            idx = end
+        else:
+            idx += 1
+    if monotone_runs:
+        first = monotone_runs[0]
+        warns.append(
+            f"句法去AI·均质句长：检测到 {len(monotone_runs)} 处连续匀速节拍"
+            f"（如第 {first['start_sentence']} 句起连续 {first['count']} 句、CV={first['cv']}「{first['sample']}」）；"
+            "建议长句蓄势后以 2–6 字短句落钉打破催眠感"
+        )
+
+    # 2. 二破平衡对偶与公文排比
+    balanced_hits: dict[str, list[str]] = {}
+    for label, pat in BALANCED_ANTITHESIS_PATTERNS.items():
+        found = re.findall(pat, narr)
+        if found:
+            balanced_hits[label] = found[:4]
+    balanced_total = sum(len(v) for v in balanced_hits.values())
+    if balanced_total >= 2:
+        detail = "；".join(f"{k}×{len(v)}" for k, v in balanced_hits.items())
+        warns.append(f"句法去AI·平衡对偶：命中 {balanced_total} 处对称修辞（{detail}），建议改为不对称具象动作")
+
+    # 3. 三破安全公用隐喻与语域串台
+    metaphor_hits: dict[str, int] = {}
+    for label, pat in SAFE_METAPHOR_PATTERNS.items():
+        cnt = len(re.findall(pat, narr))
+        if cnt:
+            metaphor_hits[label] = cnt
+    if extra_cliches:
+        for cliché in extra_cliches:
+            w = (cliché or "").strip()
+            if len(w) >= 3 and w in narr:
+                metaphor_hits[w] = narr.count(w)
+    if metaphor_hits:
+        detail = "、".join(f"{k}×{v}" for k, v in list(metaphor_hits.items())[:6])
+        warns.append(f"句法去AI·安全隐喻：命中 {sum(metaphor_hits.values())} 处公用陈词（{detail}），建议换为视角人物职业偏锋感官")
+
+    register_hits: dict[str, int] = {}
+    for label, pat in REGISTER_LEAK_PATTERNS.items():
+        cnt = len(re.findall(pat, narr))
+        if cnt:
+            register_hits[label] = cnt
+    if register_hits:
+        detail = "、".join(f"{k}×{v}" for k, v in register_hits.items())
+        era_hint = f"（当前时代：{era}）" if era else ""
+        warns.append(f"句法去AI·语域串台{era_hint}：{detail}，请改回人物身份口吻")
+
+    # 4. 四砍段尾/章末强行升华
+    paras = [p.strip() for p in clean.splitlines() if p.strip()]
+    non_dialogue_paras = [p for p in paras if p[0] not in QUOTE_OPEN]
+    tail_zone = "\n".join(non_dialogue_paras[-2:]) if non_dialogue_paras else ""
+    tail_hits: list[str] = []
+    for label, pat in TAIL_MORALIZING_PATTERNS.items():
+        if re.search(pat, tail_zone):
+            tail_hits.append(label)
+    if tail_hits:
+        warns.append(
+            f"句法去AI·段尾升华：章末出现点题拔高（{'、'.join(tail_hits)}），建议删去总结，停在具体器物动作或半截未尽台词"
+        )
+
+    # 5. 五查载体排版呼吸（连载手机竖屏 vs 整稿出版长段）
+    dense_runs = 0
+    if delivery == "连载" and platform not in PRINT_PLATFORMS:
+        run_len = 0
+        for p in paras:
+            if p[0] not in QUOTE_OPEN and len(HAN_RE.findall(p)) > 110:
+                run_len += 1
+                if run_len == 3:
+                    dense_runs += 1
+            else:
+                run_len = 0
+        if dense_runs:
+            warns.append(
+                f"排版呼吸：检测到 {dense_runs} 处连续 3 段以上超 110 字无对白切分的手机竖屏密闭文字墙，建议穿插动作短段呼吸"
+            )
+
+    meta = {
+        "monotone_runs": monotone_runs,
+        "balanced_antithesis": balanced_hits,
+        "safe_metaphors": metaphor_hits,
+        "register_leaks": register_hits,
+        "tail_moralizing": tail_hits,
+        "mobile_dense_runs": dense_runs,
+        "delivery": delivery,
+        "platform": platform,
+        "total_issues": (
+            len(monotone_runs)
+            + (balanced_total if balanced_total >= 2 else 0)
+            + sum(metaphor_hits.values())
+            + sum(register_hits.values())
+            + len(tail_hits)
+            + dense_runs
+        ),
+    }
+    return warns, meta
+
+
 def run_mechanical_precheck(
     raw_text: str,
     *,
@@ -305,6 +459,9 @@ def run_mechanical_precheck(
     era: str = "",
     target_band: tuple[int, int] | list[int] | None = None,
     waived: Iterable[str] = (),
+    delivery: str = "连载",
+    platform: str = "",
+    extra_cliches: Iterable[str] | None = None,
 ) -> dict:
     """Zero-model-call deterministic prose mechanical precheck for Worker & CLI."""
     merged_cfg = {**DEFAULT_MECHANICAL_CFG, **(cfg or {})}
@@ -327,6 +484,14 @@ def run_mechanical_precheck(
     warnings.extend(honorific_and_lunar_warnings(masked, era=era, anachronism_words=anachronism_words))
     warnings.extend(avoidance_warnings(raw, merged_cfg))
     warnings.extend(stock_reaction_warnings(masked))
+    deep_warns, deep_meta = deep_syntax_findings(
+        masked,
+        delivery=delivery,
+        platform=platform,
+        era=era,
+        extra_cliches=extra_cliches,
+    )
+    warnings.extend(deep_warns)
 
     rhythm = burstiness(raw) or {}
     rhythm["dialogue_share"] = dialogue_share(raw)
@@ -350,6 +515,7 @@ def run_mechanical_precheck(
         "band": band_out,
         "length_status": length_status,
         "ai": ai,
+        "deep_syntax": deep_meta,
         "rhythm_reference": rhythm,
         "problems": problems,
         "warnings": warnings,

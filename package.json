@@ -21,6 +21,7 @@
     ".zcode-plugin/plugin.json",
     "AGENTS.md",
     "ACKNOWLEDGMENTS.md",
+    "vendor/README.md",
     "skills",
     "agents",
     "commands",

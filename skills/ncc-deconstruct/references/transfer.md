@@ -6,7 +6,7 @@ L3 只读取 `decon packet <拆书库> --layer L3` 给出的已验报告/事实/
 
 一处证据仍只是样本，两处以上才写技法；保留适用条件、代价和失效。抽样研究不强等30–50连续章，但先满足计划覆盖；完整拆解仍按段/卷学法。可用已有 technique add/check/match 接口写卡，字段与类别沿用现有技法库，不另建卡片状态系统。
 
-对标场景只作为参考留在拆书库；作者决定采用后仍由 outliner 规划、story-editor 审故事、writer 按本书派单包写作。不能把对标书场次直接复制进作者场景卡。
+对标场景只作为参考留在拆书库；作者决定采用后仍由 outliner 规划、story-editor 审故事、writer 按本书派单包写作。不能把对标书场次直接复制进作者场景卡。学法后可直接用 `ncc_state.py coach drill <书目录> --from-technique <TECH-ID>` 生成基于作者自有人物与器物的 15 分钟微技法练习（严守 `craft_close_reading` 来源边界，绝不回流对标原著专名与私设）。
 
 <!-- ncc:gen technique-roles 开始（scripts/dev/builders/build_docs.py 由 workflow/registry/ 生成，勿手改） -->
 | 角色 | 拿哪些类别 | 最多几张 | 最多几字 |

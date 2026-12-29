@@ -23,7 +23,7 @@
 | 记忆与进化 | [记忆与自进化设计](designs/memory/memory-evolution-design.md) | 已实施（v3.0），留档设计依据 |
 | 创作前准备 | [准备设计](designs/preparation/preparation-design.md) | 已实施，留档设计依据 |
 | 小说数据底座与管理后台 | [PostgreSQL底座](designs/storage/postgresql-foundation.md)、[基础管理后台](designs/storage/management-console.md)、[创作自动化与AI评分](designs/storage/creation-automation.md)、[实施计划](designs/storage/implementation.md)、[小说创作工作台重构](designs/storage/novel-studio-overhaul.md) | v4底座与小说创作工作台（六大创作空间＋可拆合五工序AI协同）已落地 |
-| 写章与白金连载引擎 | [起点白金连载引擎与出品人工作流升级方案](designs/writing/platinum-upgrade.md)、[AI小说助手能力闭环与创作工作流升级方案](designs/writing/ai-novel-assistant-upgrade.md) | 白金引擎已落地并留档；AI小说助手升级方案切片 1–2 已落地（伏笔强实证双向同步、写手字节隔离、12角色能力编译与台账投影），切片 3–5 待审按片推进 |
+| 写章与白金连载引擎 | [起点白金连载引擎与出品人工作流升级方案](designs/writing/platinum-upgrade.md)、[AI小说助手能力闭环与创作工作流升级方案](designs/writing/ai-novel-assistant-upgrade.md)、[写作工艺内化与小说创作质量效率升级方案](designs/writing/craft-and-ecosystem-upgrade.md) | 白金引擎已落地并留档；AI小说助手升级方案切片 1–2 已落地；写作工艺原生内化与质量效率升级（全篇幅三入口、去AI深层句法四刀、内置权谋制度与四步感官引擎、五轮修订与急救室、作家陪练、混合召回与只读MCP扩展）已实施并留档 |
 
 ## 后续演进与持续验证事项
 

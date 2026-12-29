@@ -194,15 +194,30 @@ from .parsers import COMMAND_ORDER, REGISTRARS
 RENDER_SKIP = {"render", "check", "sha", "dashboard", "export", "words"}
 
 
+def _is_readonly_invocation(a) -> bool:
+    key = (a.cmd, getattr(a, "action", None))
+    if key in READ_ONLY or (a.cmd, None) in READ_ONLY:
+        return True
+    if a.cmd == "gate" and getattr(a, "action", "") == "check":
+        return True
+    if a.cmd == "sandbox" and not getattr(a, "write", False):
+        return True
+    if a.cmd == "plight" and not getattr(a, "clear", False) and all(getattr(a, k, None) is None for k in ("overhead", "peers", "shortfall", "leverage")):
+        return True
+    if a.cmd == "scheme" and getattr(a, "action", "") == "branch" and not getattr(a, "save", False):
+        return True
+    if a.cmd == "prose" and getattr(a, "action", "") == "learn-diff" and not getattr(a, "apply", False):
+        return True
+    if a.cmd == "clinic" and getattr(a, "action", "") == "reverse-audit" and not getattr(a, "write", False):
+        return True
+    if a.cmd == "coach" and getattr(a, "action", "") == "growth" and getattr(a, "record_chapter", None) is None:
+        return True
+    return False
+
+
 def auto_render(a):
     """写操作之后重新生成视图，保证副本永远来自源头（七律二）。"""
-    if a.cmd in RENDER_SKIP or (a.cmd, getattr(a, "action", None)) in READ_ONLY or (a.cmd, None) in READ_ONLY:
-        return
-    if a.cmd == "gate" and getattr(a, "action", "") == "check":
-        return
-    if a.cmd == "sandbox" and not getattr(a, "write", False):
-        return
-    if a.cmd == "plight" and not getattr(a, "clear", False) and all(getattr(a, k, None) is None for k in ("overhead", "peers", "shortfall", "leverage")):
+    if a.cmd in RENDER_SKIP or _is_readonly_invocation(a):
         return
     if getattr(a, "book_dir", None):
         targets = [Path(a.book_dir)]
@@ -248,17 +263,17 @@ READ_ONLY = {("status", None), ("next", None), ("report", None), ("sha", None), 
              ("material", "list"), ("material", "check"), ("heat", None), ("pref", "show"), ("dashboard", None),
              ("export", None), ("words", None), ("event", "list"), ("memory", "list"), ("handoff", "list"), ("recall", None),
              ("setting", "catalog"), ("setting", "list"), ("setting", "check"), ("decon", "coverage"),
-             ("technique", "check"), ("technique", "list"), ("technique", "match"), ("evolve", "list"), ("evolve", "rules")}
+             ("technique", "check"), ("technique", "list"), ("technique", "match"), ("evolve", "list"), ("evolve", "rules"),
+             ("vendor", "status"), ("vendor", "vet"), ("route", "show"), ("route", "lab"),
+             ("scheme", "query"), ("scheme", "trace"), ("scheme", "combo"), ("scheme", "weave"),
+             ("prose", "assemble"), ("prose", "dialogue-box"), ("prose", "blind-voice"), ("prose", "deep-check"),
+             ("clinic", "pass-status"), ("clinic", "mediocrity-check"), ("clinic", "rescue"),
+             ("coach", "critique"), ("coach", "same-topic"), ("coach", "drill")}
 
 
 def log_op(a):
     """团队交接用：每个成功的写操作追加一行到 .ncc/操作日志.jsonl。"""
-    key = (a.cmd, getattr(a, "action", None))
-    if a.cmd == "sandbox" and not getattr(a, "write", False):
-        return
-    if a.cmd == "plight" and not getattr(a, "clear", False) and all(getattr(a, k, None) is None for k in ("overhead", "peers", "shortfall", "leverage")):
-        return
-    if key in READ_ONLY or (a.cmd, None) in READ_ONLY or a.cmd == "gate" and getattr(a, "action", "") == "check":
+    if _is_readonly_invocation(a):
         return
     book = getattr(a, "book_dir", None)
     if not book or not (Path(book) / "book.json").exists():

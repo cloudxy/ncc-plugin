@@ -82,7 +82,10 @@ class CliArchitectureTest(unittest.TestCase):
 
         frozen = json.loads((TESTS_ROOT / 'fixtures/contracts/cli-contract.json').read_text())
         data = _normalize_legacy_module_names(describe(build_parser()))
-        extra_top = {'quality', 'plight', 'sandbox'}
+        extra_top = {
+            'quality', 'plight', 'sandbox',
+            'vendor', 'route', 'scheme', 'prose', 'clinic', 'coach', 'autocommit',
+        }
         data = [row for row in data if not row['path'] or row['path'][0] not in extra_top]
         for row in data:
             if not row['path']:

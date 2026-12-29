@@ -31,8 +31,9 @@ when_to_use: "User says /ncc-review, 审第N章, 打回重写, 全书体检, 比
 7. **全书体检**（`全书` 参数；卷复盘时也可调用）：抽样章（首 3、中段、最新 3）＋台账体检——承诺逾期与到期暂定决策（`ncc_state.py status`）、水章、没有翻转的场景比例、知情台账与正文不符、知识台账冲突、状态事件断档、孤儿词条、文风漂移、同型爽点与同色情绪重复。
 8. **两版比较**（作者说"比一比这两版"）：直接走第 5 步的成对比较。
 
-9. **文风放行**：作者认定"有意为之"的原句，按 `../ncc/references/craft-canon.md` 的"文风诊断八问"写进 `03-文风/放行清单.md`（附章号与理由），机械检查不再计入。
+9. **文风放行与深层句法体检**：作者认定"有意为之"的原句，按 `../ncc/references/craft-canon.md` 的"文风诊断八问"写进 `03-文风/放行清单.md`（附章号与理由），机械检查不再计入；另可用 `ncc_state.py prose deep-check` 查均质句长、平衡对偶、安全隐喻与段尾升华，用 `prose blind-voice` 做遮名对白盲测。
 10. **读者画像与热力**（M6-2）：开篇至少 2 个画像各读一遍；各画像的反应用 `feedback add --persona` 登记，`ncc_state.py heat` 合成弃读热力；"我在等什么"与 `reader-now` 对照，看承诺台账准不准。
+11. **五轮全稿修订、症状急救与非覆盖式主编讲评**：单卷或整稿大修先跑 `ncc_state.py clinic reverse-audit` 倒列场景删留，再按 `clinic pass-init|pass-advance` 分五轮留档精修；连载防注水可跑 `clinic mediocrity-check`；遇开篇慢热/追读掉量/中段写崩/人物串台等症状用 `clinic rescue` 按最小改动半径开方；作者自写稿要求讲评时走 `ncc_state.py coach critique`，绝不覆写原稿。
 
 ## 边界
 

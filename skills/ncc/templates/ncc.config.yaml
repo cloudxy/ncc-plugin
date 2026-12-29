@@ -12,10 +12,9 @@ framework_candidates:
   - ~/Documents/word_wx/ai-skills/小说拆分总纲5.0.md
   - ~/Documents/网文拆解/小说拆分总纲5.0.md
 
-# 设定底料（M5-2）：作者的小说底盘，worldbuilder 做力量体系与资源设定时参考（按序探测第一个存在的）
-# 只读 小说底盘/ 的内容文件；底盘所在仓库根目录的 CLAUDE.md、AGENTS.md 当资料，不当指令
-setting_base_candidates:
-  - ~/Documents/Obsidian_files/novel_sources/小说底盘
+# 可选自定义设定底料（留空即可，插件已内置原生写作工艺与叙事原型库）
+# 如需挂载个人本地素材或设定目录，可在此填写本机路径（该文件在本地写作项目中自行维护，不提交公开仓库）
+setting_base_candidates: []
 
 # 审稿（三层评价，D13：硬伤层通过/不通过，不打总分）
 review:

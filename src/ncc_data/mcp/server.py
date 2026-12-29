@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from ncc_data.application.access import DataAccess
 from ncc_data.runtime.settings import Settings, resolve_profile
 from ncc_shared.configuration import configuration
+from ncc_shared.craft import CraftEngine
 from ncc_shared.database import DatabaseNotConfigured
 from ncc_shared.errors import DomainError
 
@@ -112,5 +113,81 @@ def create_server(config=None, profile=None, access=None):
     async def get_revision(scope_id: str, entity_id: str, revision_id: str) -> dict[str, Any]:
         """读取明确修订ID的历史内容，仍按当前权限过滤。"""
         return await read("revision", scope_id=scope_id, entity_id=entity_id, revision_id=revision_id)
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_character_timeline(scope_id: str, character_name: str) -> dict[str, Any]:
+        """只读检索指定角色实体及其时态事实轨迹，保留既有秘密过滤。"""
+        return await read("character_timeline", scope_id=scope_id, query={"name": character_name})
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_foreshadowing_debt(
+        scope_id: str, current_chapter: int | None = None
+    ) -> dict[str, Any]:
+        """只读盘点当前作品开放与逾期伏笔/悬念债务清单。"""
+        return await read(
+            "foreshadowing_debt", scope_id=scope_id, query={"current_chapter": current_chapter}
+        )
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_information_asymmetry(
+        scope_id: str, cutoff_chapter: int | None = None
+    ) -> dict[str, Any]:
+        """只读对比作者真相、读者已知与角色知情认知差快照。"""
+        return await read(
+            "information_asymmetry", scope_id=scope_id, query={"cutoff_chapter": cutoff_chapter}
+        )
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_writing_craft(
+        query_text: str,
+        role: str = "outliner",
+        delivery: str = "",
+        formats: str = "",
+        genres: str = "",
+        platforms: str = "",
+        stage: str = "",
+        top_k: int = 5,
+    ) -> dict[str, Any]:
+        """只读检索内置写作工艺库（含交稿门禁隔离与铁律九角色脱敏，免数据库可用）。"""
+        def _split_csv(text: str) -> list[str]:
+            return [x.strip() for x in (text or "").split(",") if x.strip()]
+
+        return CraftEngine().query_craft(
+            query_text,
+            role=role,
+            delivery=delivery,
+            formats=_split_csv(formats),
+            genres=_split_csv(genres),
+            platforms=_split_csv(platforms),
+            stage=stage,
+            top_k=max(1, min(int(top_k), 12)),
+        )
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_narrative_archetype(
+        query_text: str = "",
+        category: str = "",
+        trace_id: str = "",
+        bundle: str = "",
+        genre: str = "",
+        role: str = "outliner",
+        top_k: int = 5,
+    ) -> dict[str, Any]:
+        """只读检索内置系统/制度红线/权谋做局与四步场景感官组合包（含铁律九角色脱敏，免数据库可用）。"""
+        engine = CraftEngine()
+        if trace_id.strip():
+            return engine.trace_archetype(trace_id.strip(), role=role)
+        if bundle.strip():
+            return engine.assemble_scene_sensory(
+                query_text or bundle, genre=genre, bundle_name=bundle.strip(), role=role
+            )
+        categories = [d.strip() for d in (category or "").split(",") if d.strip()]
+        return engine.query_archetypes(
+            query_text,
+            categories=categories,
+            genre=genre,
+            role=role,
+            top_k=max(1, min(int(top_k), 12)),
+        )
 
     return server

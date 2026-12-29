@@ -184,6 +184,10 @@ def cmd_status(a):
     soul, ct = d.get("soul", {}), d.get("contract", {})
     print(f"书: {d.get('title')}  标签: {','.join(d.get('genre_tags', []))}  "
           f"引导档位: {d.get('experience_level')}  写作模式: {d.get('mode')}")
+    rt = d.get("route")
+    if isinstance(rt, dict) and rt.get("format"):
+        print(f"路线: 入口={rt.get('entry', 'serial')}  篇幅={rt.get('format')}  "
+              f"渠道={rt.get('platform') or '未限定'}  交稿={rt.get('delivery', '连载')}")
     print(f"阶段: {d.get('stage')}  更新方式: {d.get('writing_mode')}")
     print(f"书魂: {soul.get('status')}" + (f"（最晚 {soul.get('deadline')} 定下）" if soul.get("status") == "暂定" else "")
           + f"  主角弧光: {soul.get('arc') or '未定'}  主契约: {ct.get('main') or '未填'}"

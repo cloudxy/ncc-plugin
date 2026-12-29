@@ -528,6 +528,8 @@ def cmd_pack(a):
         if r in mats:
             m = mats[r]
             out.append(f"- 素材 {r}：{m['内容']}（可用在：{m['可用处']}）{MATERIAL_HINT.get(m.get('可信级'), '')}")
+    from ..quality.prose_craft import writer_sensory_lines
+    out += writer_sensory_lines(book_dir, d, card)
     out += writer_lines(book_dir, card)
     promise_items = ledger(book_dir, PROMISES)["items"]
     rev_ids = revealing_ids(card, items=promise_items, seq=a.seq)
@@ -582,12 +584,39 @@ def cmd_pack(a):
     if problems:
         die("写手包内容不可见：" + "；".join(problems))
     size = len(re.findall(r"[\u4e00-\u9fff]", text))
+    trimmed_note = ""
+    if size > PACK_BUDGET:
+        # 12k 硬预算优先级实裁：保护写作简报、读者此刻、本章知识点、文风基准；依次裁剪低优先级外围块
+        protected_heads = ("## 写作简报", "## 读者此刻", "## 本章知识点", "## 文风基准")
+        sections_split = re.split(r"(?=^## )", text, flags=re.M)
+        trim_order = ("## 前一章结尾", "## 前情", "## 可用材料", "## 人物声音")
+        orig_size = size
+        for target_head in trim_order:
+            if size <= PACK_BUDGET:
+                break
+            for idx_s, blk in enumerate(sections_split):
+                if blk.startswith(target_head) and not blk.startswith(protected_heads):
+                    lines_b = blk.splitlines()
+                    if target_head == "## 前一章结尾":
+                        body_tail = "\n".join(lines_b[2:])
+                        if len(body_tail) > 400:
+                            sections_split[idx_s] = "\n".join(lines_b[:2] + [body_tail[-400:]]) + "\n"
+                    else:
+                        while len(lines_b) > 4 and len(re.findall(r"[\u4e00-\u9fff]", "".join(sections_split))) > PACK_BUDGET:
+                            lines_b.pop()
+                        sections_split[idx_s] = "\n".join(lines_b) + "\n（已按 12k 预算自动裁剪低优先级外围条目）\n"
+                    text = "".join(sections_split)
+                    size = len(re.findall(r"[\u4e00-\u9fff]", text))
+                    break
+        if size < orig_size:
+            trimmed_note = f"，已从 {orig_size} 字自动精裁至预算内"
+            print(f"提醒：写手包原 {orig_size} 字超 {PACK_BUDGET}，已保护核心块并自动精裁外围材料至 {size} 字", file=sys.stderr)
     dest = book_dir / PACK_DIR / f"ch-{a.seq:04d}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(text + "\n", "utf-8")
     c["pack"] = str(dest.relative_to(book_dir))
     save(book_dir, d)
-    print(f"OK 写手包 {c['pack']}（{size} 字" + (f"，超过预算 {PACK_BUDGET}，请删减材料" if size > PACK_BUDGET else "") + "）")
+    print(f"OK 写手包 {c['pack']}（{size} 字{trimmed_note}" + (f"，超过预算 {PACK_BUDGET}，请删减材料" if size > PACK_BUDGET else "") + "）")
 
 
 def cmd_brief(a):

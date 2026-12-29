@@ -532,14 +532,22 @@ def han_words(text: str) -> int:
 
 
 def length_band(book_dir: Path, seq: int):
-    """本章字数区间：场景卡里写了「字数范围：A-B」就用它，否则用 ncc.config.yaml 的 words_min/words_max。"""
+    """本章字数区间：场景卡里写了「字数范围：A-B」就用它，否则按显式配置 > book.json 路线字数带 > 默认配置。"""
     card = scene_path(book_dir, seq)
     if card.exists():
         m = re.search(r"字数范围[：:]\s*(\d+)\s*[-~～至]\s*(\d+)", card.read_text("utf-8"))
         if m:
             lo, hi = sorted((int(m.group(1)), int(m.group(2))))
             return lo, hi, "场景卡"
-    cfg = load_cfg(book_dir)
+    cfg, sources = resolved_config(book_dir)
+    if sources.get("words_min") != "插件默认" or sources.get("words_max") != "插件默认":
+        return cfg["words_min"], cfg["words_max"], "配置"
+    bj = book_dir / "book.json"
+    if bj.is_file():
+        route = (read_json(bj, {}).get("route") or {})
+        wb = route.get("words_band")
+        if isinstance(wb, list) and len(wb) == 2 and 0 < int(wb[0]) <= int(wb[1]):
+            return int(wb[0]), int(wb[1]), "路线"
     return cfg["words_min"], cfg["words_max"], "配置"
 
 

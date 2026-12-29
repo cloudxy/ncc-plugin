@@ -67,6 +67,7 @@ from ncc_shared.quality.mechanical import (
     ai_findings_text,
     avoidance_warnings,
     burstiness,
+    deep_syntax_findings,
     degeneration_findings,
     dialogue_share,
     honorific_and_lunar_warnings,
@@ -119,6 +120,7 @@ __all__ = [
     "ai_findings",
     "avoidance_warnings",
     "burstiness",
+    "deep_syntax_findings",
     "degeneration_findings",
     "dialogue_share",
     "find_chapter",
@@ -271,16 +273,35 @@ def main():
     lo, hi, band_src = length_band(book_dir, seq)
 
     hook, length_rec = None, {}
+    route_delivery, route_platform, book_era = "连载", "", ""
+    book_chapters = []
     bj = book_dir / "book.json"
     if bj.exists():
         try:
             d = json.loads(bj.read_text("utf-8"))
-            ch = next((c for c in d.get("chapters", []) if c.get("seq") == seq), {})
+            book_chapters = d.get("chapters", [])
+            ch = next((c for c in book_chapters if c.get("seq") == seq), {})
             hook, length_rec = ch.get("hook"), ch.get("length") or {}
+            rt = d.get("route") or {}
+            route_delivery = rt.get("delivery") or "连载"
+            route_platform = rt.get("platform") or ""
+            book_era = d.get("era") or ""
         except json.JSONDecodeError:
             warns.append("book.json 解析失败，跳过钩子核对")
-    if not hook or not hook.get("type") or not hook.get("intensity"):
-        problems.append("book.json 未登记章尾钩子（type+intensity）")
+    if route_delivery == "连载":
+        if not hook or not hook.get("type") or not hook.get("intensity"):
+            problems.append("book.json 未登记章尾钩子（type+intensity）")
+        else:
+            prev_types = [
+                (c.get("hook") or {}).get("type")
+                for c in book_chapters
+                if c.get("seq") in (seq - 2, seq - 1)
+            ]
+            if len(prev_types) == 2 and all(t == hook.get("type") for t in prev_types):
+                warns.append(
+                    f"连续钩子同质：第 {seq - 2}–{seq} 章连续 3 章使用「{hook.get('type')}」，"
+                    "建议在危机突袭、信息差揭晓、抉择悬停间错峰切换"
+                )
 
     length = {"actual": words, "band": [lo, hi], "band_source": band_src, "status": "ok", "actions": []}
     if length_rec.get("accepted") is not None and length_rec.get("sha") == sha16(f):
@@ -312,7 +333,15 @@ def main():
     warns += style_drift_lines(book_dir, raw)
     warns += scene_copy_warnings(book_dir, seq, text)
     warns += stock_reaction_warnings(text)
-    warns += hook_handoff_warnings(book_dir, seq, raw)
+    if route_delivery == "连载":
+        warns += hook_handoff_warnings(book_dir, seq, raw)
+    deep_warns, deep_meta = deep_syntax_findings(
+        text,
+        delivery=route_delivery,
+        platform=route_platform,
+        era=book_era,
+    )
+    warns += deep_warns
     rhythm = burstiness(raw) or {}
     rhythm["dialogue_share"] = dialogue_share(raw)
 
@@ -333,8 +362,8 @@ def main():
     status = "blocked" if problems else ("needs_decision" if length["status"] in ("under", "over") else "ready")
     result = {
         "seq": seq, "file": str(f), "status": status, "han_words": words,
-        "band": [lo, hi], "length": length, "hook": hook,
-        "ai": ai,
+        "band": [lo, hi], "delivery": route_delivery, "length": length, "hook": hook,
+        "ai": ai, "deep_syntax": deep_meta,
         "rhythm_reference": rhythm,
         "facts_mentioned": facts_used,
         "promise_touches": [f"{i} {k}" for i, k in touches],

@@ -62,7 +62,10 @@ when_to_use: "User asks for library governance or creative preparation, material
 | `memory` | "以后都这样" / "记住这个" / "上次怎么定的" / 作者在会话里做了影响后面工作的决定 | 按 [references/memory.md](references/memory.md)：约定记进角色记忆（`memory add`），会话里的决定与原话记交接卡（`handoff add`），查旧账先 `recall`；作者的口味记偏好（`pref`） |
 | `feedback` | 贴来追读数据、评论 | 汇总成信号后 `feedback add` 登记（sustain.md 的"噪音隔离"），复盘时呈给作者 |
 | `team` | 多人协作、分工 | 按 [references/team.md](references/team.md) 认领位置 |
-| `dashboard` | 几本书一起看 / 总览 / 哪本书欠账多 | `ncc_state.py dashboard <书库根目录> [--html 文件]`：各书阶段、进度、存稿、承诺健康度与承诺热力图 |
+| `dashboard` | 几本书总览 / 欠账 | `ncc_state.py dashboard <书库根> [--html 文件]`：多书进度、承诺热力与离线看板 |
+| `coach` | 讲评 / 练笔 / 笔力成长 | `coach critique`（不改原稿）、`coach same-topic\|drill\|growth`、`prose learn-diff` |
+| `clinic` | 慢热 / 掉量 / 写崩 / 五轮改稿 | `clinic rescue`、`clinic reverse-audit` 与 `clinic pass-init\|pass-advance` |
+| `vendor` | 选装工具探针 / 外部目录安全筛查 | `ncc_state.py vendor status\|vet`（零受管依赖，见 `vendor/README.md`） |
 | `export` | 导出 / 合稿 / 做个 epub | `ncc_state.py export <书目录> --format md\|txt\|epub [--from N --to M]`：只收已定稿的章，产物在 `07-导出/` |
 | `eval` | 测审稿准不准 / 改了判据要回归 / 比模型 | 转 `ncc-eval`（锚定章回归、模型横评） |
 

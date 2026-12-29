@@ -15,7 +15,19 @@ from ncc_shared.errors import DomainError, require
 from ncc_shared.serialization import digest, jsonable
 
 READ_OPERATIONS = frozenset(
-    {"scopes", "scope", "definitions", "search", "entity", "facts", "history", "revision"}
+    {
+        "scopes",
+        "scope",
+        "definitions",
+        "search",
+        "entity",
+        "facts",
+        "history",
+        "revision",
+        "character_timeline",
+        "foreshadowing_debt",
+        "information_asymmetry",
+    }
 )
 
 
@@ -87,7 +99,12 @@ class DataAccess:
             require(bool(entity_id), "entity_required", "读取需要对象ID")
         if operation == "revision":
             require(bool(revision_id), "revision_required", "读取需要修订ID")
-        parsed = (StateQuery if operation == "facts" else Query).model_validate(query or {})
+        raw_query = dict(query or {})
+        parsed = (
+            None
+            if operation in {"character_timeline", "foreshadowing_debt", "information_asymmetry"}
+            else (StateQuery if operation == "facts" else Query).model_validate(raw_query)
+        )
         async with self.transaction() as (_, service):
             if operation == "scopes":
                 result = await service.scopes()
@@ -103,8 +120,70 @@ class DataAccess:
                 result = await service.facts(scope_id, parsed)
             elif operation == "history":
                 result = await service.history(scope_id, entity_id)
-            else:
+            elif operation == "revision":
                 result = await service.revision(scope_id, entity_id, revision_id)
+            elif operation == "character_timeline":
+                name = str(raw_query.get("name") or "").strip()
+                require(bool(name), "character_required", "查询人物轨迹需要提供角色名")
+                ent_res = await service.entities(scope_id, Query(q=name, limit=20))
+                items = ent_res.get("items") or []
+                matched = [
+                    it
+                    for it in items
+                    if name in str(it.get("name") or "") or name in str(it.get("data") or "")
+                ]
+                fact_rows = []
+                for ent in matched[:5]:
+                    eid = ent.get("id")
+                    if eid:
+                        fres = await service.facts(scope_id, StateQuery(subject_id=eid, limit=50))
+                        fact_rows.extend(fres.get("items") or [])
+                result = {"character": name, "entities": matched[:5], "timeline_facts": fact_rows[:80]}
+            elif operation == "foreshadowing_debt":
+                cur_ch = raw_query.get("current_chapter")
+                ent_res = await service.entities(
+                    scope_id, Query(kinds=["foreshadow", "伏笔", "暗线", "悬念"], limit=200)
+                )
+                open_items, overdue_items = [], []
+                for it in ent_res.get("items") or []:
+                    data = it.get("data") or {}
+                    st = str(data.get("status") or "开放")
+                    if st in {"已兑现", "resolved", "已作废", "dropped"}:
+                        continue
+                    open_items.append(it)
+                    exp = data.get("expected_chapter")
+                    if isinstance(cur_ch, int) and isinstance(exp, int) and cur_ch > exp:
+                        overdue_items.append(it)
+                result = {
+                    "current_chapter": cur_ch,
+                    "open_count": len(open_items),
+                    "overdue_count": len(overdue_items),
+                    "open_items": open_items[:50],
+                    "overdue_items": overdue_items[:30],
+                }
+            else:
+                cutoff = raw_query.get("cutoff_chapter")
+                fres = await service.facts(scope_id, StateQuery(limit=200))
+                items = fres.get("items") or []
+                author_truth, reader_known, character_known = [], [], []
+                for row in items:
+                    cat = str(row.get("category") or "")
+                    vis = str(row.get("visibility") or "public")
+                    if vis != "public":
+                        author_truth.append(row)
+                    else:
+                        reader_known.append(row)
+                    if cat in {"knowledge", "知情", "认知"}:
+                        character_known.append(row)
+                result = {
+                    "cutoff_chapter": cutoff,
+                    "author_truth_count": len(author_truth),
+                    "reader_known_count": len(reader_known),
+                    "character_known_count": len(character_known),
+                    "author_truth": author_truth[:40],
+                    "reader_known": reader_known[:40],
+                    "character_known": character_known[:40],
+                }
             return jsonable(result)
 
     async def apply(self, scope_id, payload):

@@ -94,12 +94,19 @@ async def test_only_readonly_tools_are_registered_and_use_shared_read_adapter():
     access = SimpleNamespace(read=AsyncMock(return_value={"id": "entity"}), close=AsyncMock())
     server = create_server(access=access)
     tools = await server.list_tools()
-    assert len(tools) == 9 and all(tool.annotations.readOnlyHint for tool in tools)
+    assert len(tools) == 14 and all(tool.annotations.readOnlyHint for tool in tools)
     assert not any(
         word in tool.name for tool in tools for word in ("update", "apply", "create", "delete", "execute_sql")
     )
     await server.call_tool("get_entity", {"scope_id": "scope", "entity_id": "entity"})
     access.read.assert_awaited_once_with("entity", scope_id="scope", entity_id="entity", query=None)
+
+    await server.call_tool("query_character_timeline", {"scope_id": "scope", "character_name": "周怀生"})
+    access.read.assert_awaited_with("character_timeline", scope_id="scope", query={"name": "周怀生"})
+    await server.call_tool("query_foreshadowing_debt", {"scope_id": "scope", "current_chapter": 12})
+    access.read.assert_awaited_with("foreshadowing_debt", scope_id="scope", query={"current_chapter": 12})
+    await server.call_tool("query_information_asymmetry", {"scope_id": "scope", "cutoff_chapter": 12})
+    access.read.assert_awaited_with("information_asymmetry", scope_id="scope", query={"cutoff_chapter": 12})
 
 
 def test_toml_multiline_string_cannot_masquerade_as_server_table(tmp_path):
@@ -135,11 +142,23 @@ async def test_real_stdio_initialize_discover_and_unconfigured_status(tmp_path):
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
-        assert len(tools.tools) == 9
+        assert len(tools.tools) == 14
         response = await session.call_tool("postgresql_status", {})
         assert response.structuredContent["configured"] is False
         assert response.structuredContent["connected"] is False
         assert not response.isError
+        craft_res = await session.call_tool(
+            "query_writing_craft", {"query_text": "五轮修订", "role": "writer", "delivery": "整稿"}
+        )
+        assert not craft_res.isError
+        assert craft_res.structuredContent["source"] == "ncc_native_craft"
+        assert "serial_nine_hard_gates" not in craft_res.structuredContent
+        arch_res = await session.call_tool(
+            "query_narrative_archetype", {"bundle": "鸿门宴", "role": "writer"}
+        )
+        assert not arch_res.isError
+        assert arch_res.structuredContent["bundle"] == "鸿门宴"
+        assert "steps" in arch_res.structuredContent
         failure = await session.call_tool("get_scope", {"scope_id": "synthetic"})
         assert failure.isError
         assert "password" not in json.dumps(failure.model_dump(), ensure_ascii=False).lower()

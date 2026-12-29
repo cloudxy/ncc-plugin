@@ -459,24 +459,27 @@ def recall_units(book_dir: Path, role: str):
 
 
 def cmd_recall(a):
+    from .hybrid_recall import expand_query_terms, extract_alias_groups, rank_recall_hits
+
     book_dir = Path(a.book_dir)
     load(book_dir)
     if a.role and a.role not in MEMORY_ROLES:
         die(f"--role 只能是 {'/'.join(MEMORY_ROLES)}")
     words = [w for w in a.words if w.strip()]
-    qb = bigrams("".join(words))
-    hits = []
-    for src, ch, text in recall_units(book_dir, a.role):
-        if ch is not None and ((a.from_ch and ch < a.from_ch) or (a.to_ch and ch > a.to_ch)):
-            continue
-        exact = sum(text.count(w) for w in words)
-        overlap = len(qb & bigrams(text))
-        if not exact and overlap < 2:
-            continue
-        hits.append((exact * 3 + overlap, src, ch, text))
-    hits.sort(key=lambda x: -x[0])
-    for score, src, ch, text in hits[:a.top]:
-        pos = min([text.find(w) for w in words if w in text] or [0])
+    alias_lookup = extract_alias_groups(book_dir)
+    expanded = expand_query_terms(words, alias_lookup)
+    units = [
+        (src, ch, text)
+        for src, ch, text in recall_units(book_dir, a.role)
+        if not (ch is not None and ((a.from_ch and ch < a.from_ch) or (a.to_ch and ch > a.to_ch)))
+    ]
+    hits = rank_recall_hits(units, words, expanded, top=a.top)
+    extra_aliases = [t for t in expanded if t not in words]
+    if extra_aliases and hits:
+        print(f"（别名扩展：{'、'.join(extra_aliases[:6])}）")
+    for score, src, ch, text in hits:
+        matched_pos = [text.find(w) for w in expanded if w in text]
+        pos = min(matched_pos) if matched_pos else 0
         snip = text[max(0, pos - 30):pos + 50]
         print(f"[{src}{'·第' + str(ch) + '章' if ch is not None else ''}] {snip}")
     if not hits:

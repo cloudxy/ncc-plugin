@@ -21,13 +21,17 @@ from ..foundation.core import (
     open_unit,
     read_json,
 )
+from ..assets.hybrid_recall import extract_alias_groups
 from .ledgers import promise_overdue, promise_summary
+from .routing import default_route_of
+from .schemes import weave_summary
 
 _SHARED_SRC = str(PLUGIN_ROOT / "src")
 if _SHARED_SRC not in sys.path:
     sys.path.insert(0, _SHARED_SRC)
 from ncc_shared.manuscript import parse_chapter_paragraphs  # noqa: E402
 from ncc_shared.manuscript import write_epub as _shared_write_epub  # noqa: E402
+from ncc_shared.quality.mechanical import burstiness, deep_syntax_findings  # noqa: E402
 
 SHADES = "·░▒▓█"
 
@@ -65,11 +69,31 @@ def book_overview(b: Path, bucket: int) -> dict:
     grid = {}
     for ch, t, _ in ev:
         grid.setdefault(t, [0] * nb)[min(max(ch - 1, 0) // bucket, nb - 1)] += 1
+    rt = default_route_of(d)
+    weave = weave_summary(b, d, 1, last)
+    aliases = extract_alias_groups(b)
+    cdir = b / L("characters")
+    char_count = len([p for p in cdir.glob("*.md") if not p.stem.endswith("-采访")]) if cdir.is_dir() else 0
+    prose_health = {"cv": None, "deep_issues": None}
+    if done:
+        last_done = b / done[-1].get("file", "")
+        if last_done.is_file():
+            txt = last_done.read_text(encoding="utf-8", errors="ignore")
+            r = burstiness(txt) or {}
+            _, dm = deep_syntax_findings(
+                txt,
+                delivery=rt.get("delivery") or "连载",
+                platform=rt.get("platform") or "",
+                era=d.get("era") or "",
+            )
+            prose_health = {"cv": r.get("cv"), "deep_issues": dm.get("total_issues")}
     return {"title": d.get("title") or b.name, "stage": d.get("stage"), "done": len(done), "total": len(chs),
             "words": sum(c.get("word_count") or 0 for c in done), "buffer": sum(1 for c in done if c["seq"] > pub) if pub else None,
             "promises": promise_summary(b, d), "soul": d.get("soul", {}).get("status"), "updated": (d.get("updated_at") or "")[:10],
             "unit": (open_unit(d) or {}).get("id"), "nb": nb, "grid": {t: grid[t] for t in PROMISE_TYPES if t in grid},
-            "overdue": [f"{p['id']}（{p['type']}）{p['content']}" for p in items if promise_overdue(p, cur)]}
+            "overdue": [f"{p['id']}（{p['type']}）{p['content']}" for p in items if promise_overdue(p, cur)],
+            "route": rt, "weave": weave, "char_count": char_count, "alias_count": len(aliases),
+            "prose_health": prose_health}
 
 
 def cmd_dashboard(a):
@@ -116,8 +140,23 @@ def dashboard_html(views, bucket) -> str:
             v["title"], v["stage"], f"{v['done']}／{v['total']}", v["words"], "—" if v["buffer"] is None else v["buffer"],
             f"{s['open']}／{s['overdue']}", s["pending_decisions"], v["soul"], v["updated"])) + "</tr>")
     heat = []
+    cards = []
     for v in views:
-        if v.get("legacy") or not v["grid"]:
+        if v.get("legacy"):
+            continue
+        rt = v.get("route") or {}
+        wv = v.get("weave") or {}
+        ph = v.get("prose_health") or {}
+        gaps = wv.get("strand_max_gaps") or {}
+        cards.append(
+            f"<div class='card'><h3>《{e(v['title'])}》"
+            f"<span class='badge'>{e(rt.get('format') or '多卷长篇')} · {e(rt.get('delivery') or '连载')}</span>"
+            f"</h3><p>渠道：{e(rt.get('platform') or '未限定')}｜人物卡 {v.get('char_count', 0)}（别名索引 {v.get('alias_count', 0)}）"
+            f"｜最近定稿句长起伏 CV={e(str(ph.get('cv') if ph.get('cv') is not None else '—'))}｜"
+            f"深层去AI问题 {e(str(ph.get('deep_issues') if ph.get('deep_issues') is not None else '—'))} 处</p>"
+            f"<p class='note'>三线最大断档：主线 {gaps.get('主线推进', 0)} 章 / 暗线 {gaps.get('暗线潜流', 0)} 章 / 情感群像 {gaps.get('情感与群像', 0)} 章</p></div>"
+        )
+        if not v["grid"]:
             continue
         head = "".join(f"<th>{i * bucket + 1}</th>" for i in range(v["nb"]))
         body = "".join(f"<tr><th>{e(t)}</th>" + "".join(
@@ -130,8 +169,8 @@ def dashboard_html(views, bucket) -> str:
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>书库仪表盘</title>
 <style>
-:root {{ --bg:#fbfaf7; --fg:#22201c; --line:#ddd8cf; --muted:#6b665d; --warn:#b3261e; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#1b1a18; --fg:#ece8e1; --line:#3a3732; --muted:#a39d92; --warn:#f2b8b5; }} }}
+:root {{ --bg:#fbfaf7; --fg:#22201c; --line:#ddd8cf; --muted:#6b665d; --warn:#b3261e; --card:#f4f0e8; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#1b1a18; --fg:#ece8e1; --line:#3a3732; --muted:#a39d92; --warn:#f2b8b5; --card:#262421; }} }}
 body {{ background:var(--bg); color:var(--fg); font:15px/1.6 -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; margin:0; padding:24px 16px; }}
 main {{ max-width:1100px; margin:0 auto; }}
 table {{ border-collapse:collapse; margin:8px 0 20px; }}
@@ -140,11 +179,16 @@ th, td {{ border:1px solid var(--line); padding:4px 8px; text-align:center; whit
 .scroll {{ overflow-x:auto; }}
 .note {{ color:var(--muted); font-size:13px; }}
 .warn {{ color:var(--warn); }}
+.cards {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin:16px 0 24px; }}
+.card {{ background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }}
+.card h3 {{ margin:0 0 6px; font-size:16px; }}
+.badge {{ display:inline-block; font-size:12px; font-weight:normal; margin-left:8px; padding:2px 8px; border:1px solid var(--line); border-radius:99px; color:var(--muted); }}
 </style></head><body><main>
 <h1>书库仪表盘（{len(views)} 本）</h1>
-<p class="note">由 ncc_state.py dashboard 生成于 {now()}</p>
+<p class="note">由 ncc_state.py dashboard 生成于 {now()}（免数据库纯离线单文件只读看板）</p>
 <div class="scroll"><table><tr><th>书</th><th>阶段</th><th>章（定稿／登记）</th><th>字数</th><th>存稿</th><th>承诺 开放／逾期</th><th>暂定决策</th><th>书魂</th><th>更新</th></tr>
 {''.join(rows)}</table></div>
+<div class="cards">{''.join(cards)}</div>
 {''.join(heat)}
 </main></body></html>
 """
