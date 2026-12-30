@@ -1,5 +1,7 @@
 """书与闸门：建书、迁移、状态、闸门、书魂与契约、章节登记与定稿。"""
 
+from __future__ import annotations
+
 import hashlib
 import re
 import sys
@@ -509,6 +511,26 @@ def cmd_soul(a):
             soul["arc_stage"] = a.arc_stage
         else:
             soul.pop("arc_stage", None)
+    if getattr(a, "register", None) is not None:
+        valid_regs = (
+            "凌厉快意", "冷峻硬汉", "烟火温润", "诡谲幽玄",
+            "荒诞反讽", "苍凉参差", "深沉悲悯", "史诗崇高",
+            "crisp_momentum", "hardboiled_cold", "warm_everyday", "eerie_yugen",
+            "absurd_ironic", "desolate_contrast", "deep_compassion", "epic_sublime",
+        )
+        if a.register and a.register not in valid_regs:
+            die(f"--register 只能是八大审美基调之一：{'／'.join(valid_regs[:8])}")
+        if a.register:
+            soul["register"] = a.register
+        else:
+            soul.pop("register", None)
+    for opt_k in ("paradox", "irony_arc"):
+        val = getattr(a, opt_k, None)
+        if val is not None:
+            if val:
+                soul[opt_k] = val
+            else:
+                soul.pop(opt_k, None)
     if a.status:
         if a.status not in ("暂定", "确定"):
             die("--status 只能是 暂定 或 确定")
@@ -518,7 +540,8 @@ def cmd_soul(a):
     save(book_dir, d)
     print(f"OK 书魂 status={soul.get('status')}" + (f" deadline={soul.get('deadline')}" if soul.get("deadline") else "")
           + (f" arc={soul.get('arc')}" if soul.get("arc") else "")
-          + (f" arc_stage={soul.get('arc_stage')}" if soul.get("arc_stage") else ""))
+          + (f" arc_stage={soul.get('arc_stage')}" if soul.get("arc_stage") else "")
+          + (f" register={soul.get('register')}" if soul.get("register") else ""))
 
 
 def cmd_contract(a):

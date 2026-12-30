@@ -6,14 +6,11 @@ book_root: ./novels
 preferences: ./novels/_作者/偏好.json
 half_life_days: 180     # 偏好权重的半衰期（天）；作者确认过的重新计时
 
-# 拆书总纲 5.0 路径：ncc-deconstruct 的字段规范来源（按序探测第一个存在的）
-framework_candidates:
-  - ./小说拆分总纲5.0.md
-  - ~/Documents/word_wx/ai-skills/小说拆分总纲5.0.md
-  - ~/Documents/网文拆解/小说拆分总纲5.0.md
+# 可选本地拆书规范补充（默认留空即可，拆书字段契约已原生内置于 workflow/contracts/deconstruction/）
+framework_candidates: []
 
-# 可选自定义设定底料（留空即可，插件已内置原生写作工艺与叙事原型库）
-# 如需挂载个人本地素材或设定目录，可在此填写本机路径（该文件在本地写作项目中自行维护，不提交公开仓库）
+# 可选自定义设定底料（默认留空即可，插件已原生内置完整写作工艺、制度权谋与叙事原型库）
+# 如需挂载个人本地素材或设定目录，请在本地写作项目的配置副本中填写，绝不提交公开仓库
 setting_base_candidates: []
 
 # 审稿（三层评价，D13：硬伤层通过/不通过，不打总分）

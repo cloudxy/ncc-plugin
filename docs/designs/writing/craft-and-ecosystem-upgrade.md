@@ -10,7 +10,7 @@
 4. **反派防降智与三线编织审计**：立博弈局时强制校验对手筹码、信息盲区与止损后手；落笔前支持 IF 三分支推演；连载期监控主线/暗线/情感群像三线断档与双时间线信息差。
 5. **实物四步场景组装与分生态语域**：按「场地动线死角 → 人物阶层磨损 → 交互器物物理状态变化 → 动作力学与伤势反馈」自动组装场景感官，按付费厚重、免费强动词白描、女频细腻张力、严肃克制切换语域。
 6. **五轮非破坏改稿与九大症状急救**：倒列场景删留四把标尺、五轮分版留档状态机（绝不覆写初稿）、连载平庸章阻断器（保护安静重力场戏）与九大症状最小改动半径急救处方。
-7. **作家功力陪练与安静工程底座**：非覆盖式主编逐段损益讲评、同题六篇幅×三题材靶场、15 分钟靶向微练习、跨章个人笔力成长档案；配合别名感知内存 FTS5 召回、12k 写手包优先级硬裁剪、跨平台排他锁与写后候选入账、14 个只读 MCP 工具与免 DB 离线看板。
+7. **作家功力陪练与安静工程底座**：非覆盖式主编逐段损益讲评、同题六篇幅×三题材靶场、15 分钟靶向微练习、跨章个人笔力成长档案；配合别名感知内存 FTS5 召回、12k 写手包优先级硬裁剪、跨平台排他锁与写后候选入账、只读 MCP 工具（初版 14 项，叙事工法升级后扩至 16 项）与免 DB 离线看板。
 
 ## 二、原生内置架构与开放生态边界
 
@@ -29,7 +29,7 @@
 | **M5 深层句法去 AI 与文风自进化** | 均质句长、平衡对偶、安全隐喻与语域串台、段尾强行升华、载体排版呼吸五维检测；作者亲手改稿 `learn-diff` 文笔蒸馏 | `src/ncc_shared/quality/mechanical.py`、`scripts/ncclib/quality/prose_craft.py` | `ncc_state.py prose deep-check\|learn-diff`、`check_chapter.py` |
 | **M6 五轮改稿与九大症状急救室** | 倒列场景删留审计（四把标尺）、五轮非破坏分版留档状态机、连载平庸鸡肋章阻断器、九大症状最小改动半径急救处方 | `scripts/ncclib/quality/clinic.py` | `ncc_state.py clinic reverse-audit\|pass-init\|pass-advance\|pass-status\|mediocrity-check\|rescue` |
 | **M7 作家功力陪练系统** | 非覆盖式主编逐段损益讲评、同题六篇幅×三题材异写靶场、15 分钟靶向微练习（含拆书 L3 零专名边界守卫）、跨章笔力成长画像 | `scripts/ncclib/assets/coaching.py` | `ncc_state.py coach critique\|same-topic\|drill\|growth` |
-| **M8 安静工程底座与开放生态** | `vendor status\|vet` 选装工具探针与安全筛查；别名感知内存 FTS5/BM25 混合召回；写手包 12k 优先级硬裁剪；跨平台排他锁与写后 `autocommit`；14 个只读 MCP 工具；免 DB 离线看板增强 | `scripts/ncclib/foundation/vendor_probe.py`、`scripts/ncclib/assets/hybrid_recall.py`、`scripts/ncclib/narrative/autocommit.py`、`src/ncc_data/mcp/server.py`、`scripts/ncclib/narrative/delivery.py` | `ncc_state.py vendor\|recall\|pack\|autocommit\|dashboard`、MCP 只读工具 |
+| **M8 安静工程底座与开放生态** | `vendor status\|vet` 选装工具探针与安全筛查；别名感知内存 FTS5/BM25 混合召回；写手包 12k 优先级硬裁剪；跨平台排他锁与写后 `autocommit`；只读 MCP 工艺工具；免 DB 离线看板增强 | `scripts/ncclib/foundation/vendor_probe.py`、`scripts/ncclib/assets/hybrid_recall.py`、`scripts/ncclib/narrative/autocommit.py`、`src/ncc_data/mcp/server.py`、`scripts/ncclib/narrative/delivery.py` | `ncc_state.py vendor\|recall\|pack\|autocommit\|dashboard`、MCP 只读工具 |
 
 ## 四、质量验收与兼容契约
 

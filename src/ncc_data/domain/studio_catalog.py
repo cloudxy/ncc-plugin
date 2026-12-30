@@ -107,6 +107,7 @@ def catalog_payload():
         "commons_cards": [copy.deepcopy(item) for item in PUBLIC_COMMONS_CARDS],
         "market_playbooks": [copy.deepcopy(item) for item in MARKET_PLAYBOOKS],
         "pipeline_presets": [copy.deepcopy(item) for item in PIPELINE_PRESETS],
+        "narrative_craft_index": copy.deepcopy(CAPABILITIES.get("narrative_craft_index") or {}),
     }
 
 

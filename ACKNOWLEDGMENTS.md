@@ -103,8 +103,8 @@ NCC 按自己的执行方式补充了单章串行回写、偏好滚动裁剪和�
 | [sdlc-workflow](https://github.com/cloudxy/sdlc-plugins)（作者自有相关项目） | 目录骨架、经理窗口＋角色帽、registry 唯一事实源、闸门与铁律文体、G-fresh 思想（→ reader/continuity 的 fresh 上下文）；2026-12-26 进一步将本仓原内嵌通用软件工程角色与开发经验去重提炼回流 `sdlc-workflow`，本仓聚焦小说创作中心，见[聚焦小说创作中心的架构收敛方案](docs/designs/engineering/novel-center-focus.md) |
 | [VSC / video_wk](https://github.com/cloudxy/vsc-plugin)（作者自有相关项目） | 项目级接线、扁平开发现场；2026-10-12 参照其区分阅读参考与实际依赖、记录来源及使用方式的思想；NCC 采用文档引用，不引入其本地组件、锁文件与更新器 |
 | 主流网文工业流（黄金三章/存稿/日更/爽点节奏的大众共识） | 阶段主线、golden-three.md、连载节奏 |
-| novel_guide（作者自有创作笔记库） | 爽点通用结构（压迫→误判→吃亏→破口→反打→善后→新责任）是欠·挣·超·证的来源；卡文五问进卡文协议；v0.6：「12 代入感」「13 规避点」整理成判据（review-domains.md 的"代入感与规避点"、check_chapter.py 规避点告警、故事审的主角在场与章尾落点、人物卡标志细节、新手档推荐偏稳） |
-| novel_sources/小说底盘（作者自有设定底料库） | v0.6：玄幻、仙侠类力量体系与资源设定的底料（`setting_base_candidates`）；底盘自己的铁律（数值可回查、不跳境界上限、突破有代价、称号不冒充境界）与本插件的量纲、越级例外一致 |
+| novel_guide（早期创作方法笔记整理，不绑定本机路径） | 爽点通用结构（压迫→误判→吃亏→破口→反打→善后→新责任）是欠·挣·超·证的来源；卡文五问进卡文协议；移动端规避点与代入感原则已原生内化进 `review-domains.md` 的"规避点"、`check_chapter.py`、故事审与人物引擎 |
+| novel_sources 设定方法（早期设定规范参考，不绑定本机路径） | 数值可回查、不跳境界上限、突破有代价、称号不冒充境界等原则已与本插件量纲与原生 `craft_substrate.json` 制度原型库融合 |
 
 ### novel_guide 未采纳的条目（v0.6）
 

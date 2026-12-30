@@ -487,6 +487,16 @@
         "人性背刺钩"
       ]
     },
+    "ending_landings": {
+      "label": "整稿余韵落点四型",
+      "used_by": "整稿/试写场景卡章尾落点",
+      "values": [
+        "器物定格",
+        "未尽台词留白",
+        "反讽回响",
+        "物候横切"
+      ]
+    },
     "arc_stages": {
       "label": "弧光显影刻度",
       "used_by": "soul --arc-stage、sandbox、写手包行为反差提示",

@@ -122,6 +122,98 @@ TAIL_MORALIZING_PATTERNS: dict[str, str] = {
     "在这一刻升华/和解": r"在这一刻[^。！？\n]{0,20}(?:得到了升华|达成了和解|找到了真谛|归于圆满)",
     "历史车轮/时代一粒灰": r"历史的车轮(?:滚滚向前)?|时代的一粒(?:灰|尘)",
 }
+MRU_INVERSION_PATTERNS: dict[str, str] = {
+    "情绪或决断先于刺激": r"(?:愤怒|惊恐|暴怒|绝望|惊骇|毫不犹豫)地[^，。！？\n]{1,14}[，,]\s*因为[他她]?(?:刚才|方才|忽然|突然)?(?:看见|听见|发现|察觉|感到)",
+    "决定先于感官刺激": r"[他她](?:立刻|当即|迅速)?决定[^，。！？\n]{1,14}[，,]\s*因为[他她]?(?:看见|听见|发现|察觉)",
+}
+EXPOSITION_MANUAL_RE = re.compile(
+    r"(?:在这个世界上|这片大陆(?:分为|共有)|境界(?:分为|共分)|修为(?:分为|共分)|众所周知[，,]|所谓[^，。！？\n]{1,10}(?:就是|是指|乃是)|自古以来[，,])"
+)
+PSEUDO_INFO_DIALOGUE_RE = re.compile(
+    r"(?:你知道的|你应该记得|正如你所知|众所周知)[，,][^”」』\"]{2,28}(?:三年前|去年|当年|一直|规则|规矩|制度|境界)"
+)
+LAZY_TRANSITION_PATTERNS: dict[str, str] = {
+    "与此同时另一边": r"与此同时[，,]?\s*(?:在)?另一(?:边|头|侧)",
+    "却说另一头": r"却说另一(?:头|边)|且说另一(?:头|边)",
+    "画面一转/镜头切到": r"画面一转|镜头(?:一转|切到|拉向)",
+    "暂且不表单说": r"暂且不表[，,]?\s*(?:单说|再说)",
+}
+PLASTIC_FOUR_CHAR_IDIOMS: tuple[str, ...] = (
+    "不言而喻",
+    "毋庸置疑",
+    "百感交集",
+    "五味杂陈",
+    "心乱如麻",
+    "热泪盈眶",
+    "悲痛欲绝",
+    "痛心疾首",
+    "义愤填膺",
+    "毛骨悚然",
+    "不寒而栗",
+    "惊心动魄",
+    "扣人心弦",
+    "跌宕起伏",
+    "错综复杂",
+    "淋漓尽致",
+    "叹为观止",
+    "无独有偶",
+    "总而言之",
+    "不可思议",
+    "难以置信",
+    "欣喜若狂",
+    "惊慌失措",
+    "手足无措",
+    "痛不欲生",
+    "歇斯底里",
+    "心如刀割",
+    "肝肠寸断",
+    "怒不可遏",
+    "咬牙切齿",
+)
+CRISP_MONO_VERBS: tuple[str, ...] = (
+    "楔",
+    "扣",
+    "洇",
+    "捺",
+    "挑",
+    "搁",
+    "掸",
+    "掐",
+    "抿",
+    "攥",
+    "磕",
+    "掀",
+    "抵",
+    "剜",
+    "撇",
+    "拢",
+    "捻",
+    "拽",
+    "劈",
+    "抹",
+    "塞",
+    "推",
+    "按",
+    "抠",
+    "拍",
+    "摁",
+)
+OVER_EXPLAIN_RE = re.compile(r"这意味着|也就是说|换句话说|说白了就是|之所以[^。！？\n]{1,20}是因为")
+MELODRAMA_SYNC_WORDS: tuple[str, ...] = (
+    "悲痛",
+    "绝望",
+    "痛哭",
+    "崩溃",
+    "撕心裂肺",
+    "肝肠寸断",
+    "心如刀割",
+    "无比凄惨",
+    "悲愤",
+    "涕泪横流",
+    "歇斯底里",
+    "痛不欲生",
+    "哀嚎",
+)
 PRINT_PLATFORMS = frozenset({"文学期刊", "实体出版", "豆瓣阅读"})
 
 
@@ -317,6 +409,79 @@ def ai_findings_text(
     }
 
 
+def analyze_chinese_prosody(raw_text: str) -> dict:
+    """汉语声律气口与语言肌理分析器（纯标准库）：单双音节强动词、四字套词淤积、奇偶顿挫、煽情过载与喂饭解释率。"""
+    clean = strip_md(REV_LINE.sub("", raw_text or ""))
+    narr = narration_of(clean)
+    words = len(HAN_RE.findall(clean))
+    narr_words = len(HAN_RE.findall(narr))
+
+    sents = [s.strip() for s in re.split(r"[。！？!?…\n]+", clean) if HAN_RE.search(s)]
+    sent_lens = [len(HAN_RE.findall(s)) for s in sents]
+    short_landings = sum(1 for n in sent_lens if 2 <= n <= 7)
+    short_landing_rate = round(short_landings / len(sent_lens), 2) if sent_lens else 0.0
+
+    clauses = [c.strip() for c in re.split(r"[，,、；;。！？!?…\n]+", narr) if len(HAN_RE.findall(c)) >= 2]
+    clause_lens = [len(HAN_RE.findall(c)) for c in clauses]
+    alt_pairs = 0
+    for idx in range(len(clause_lens) - 1):
+        if (clause_lens[idx] % 2) != (clause_lens[idx + 1] % 2):
+            alt_pairs += 1
+    odd_even_rate = round(alt_pairs / max(len(clause_lens) - 1, 1), 2) if len(clause_lens) >= 2 else 0.0
+
+    mono_hits = {v: narr.count(v) for v in CRISP_MONO_VERBS if narr.count(v)}
+    mono_total = sum(mono_hits.values())
+    mono_per_1k = round(mono_total / max(narr_words / 1000, 0.2), 1) if narr_words else 0.0
+
+    idiom_hits = {w: narr.count(w) for w in PLASTIC_FOUR_CHAR_IDIOMS if narr.count(w)}
+    idiom_total = sum(idiom_hits.values())
+    idiom_per_1k = round(idiom_total / max(narr_words / 1000, 0.2), 1) if narr_words else 0.0
+
+    melodrama_sents = 0
+    for s in sents:
+        if sum(1 for w in MELODRAMA_SYNC_WORDS if w in s) >= 2:
+            melodrama_sents += 1
+
+    over_explained = len(OVER_EXPLAIN_RE.findall(narr))
+
+    advice: list[str] = []
+    if idiom_total >= 3:
+        top_idioms = "、".join(f"{k}×{v}" for k, v in list(idiom_hits.items())[:5])
+        advice.append(f"四字套词偏多（{top_idioms}），建议删去现成成语，改用单音节精准动词与具象器物状态")
+    if melodrama_sents >= 1:
+        advice.append(f"检测到 {melodrama_sents} 处“惨事配惨词”煽情同步过载句，建议改用反向冷叙或琐碎日常动作做减法")
+    if over_explained >= 1:
+        advice.append(f"检测到 {over_explained} 处“这意味着/也就是说”喂饭式解释，建议删去点破句留出读者脑补空白")
+    if len(sent_lens) >= 6 and short_landing_rate < 0.12:
+        advice.append("2–7 字短句落钉偏少，长句蓄势后可加一两句短钉句提升汉语声律顿挫感")
+    if narr_words >= 120 and mono_total < 2:
+        advice.append("精准单音节动作动词密度偏低，可在关键动作处楔入“楔/扣/搁/抠/抿/摁”等单字骨相动词")
+
+    if not advice and (mono_total >= 3 or short_landing_rate >= 0.20):
+        verdict = "金石凝练"
+    elif len(advice) <= 1 and idiom_total < 3 and melodrama_sents == 0:
+        verdict = "自然稳健"
+    else:
+        verdict = "需调气口"
+
+    return {
+        "han_words": words,
+        "sentence_count": len(sent_lens),
+        "short_landing_rate": short_landing_rate,
+        "odd_even_alternation_rate": odd_even_rate,
+        "crisp_mono_verb_count": mono_total,
+        "crisp_mono_per_1k": mono_per_1k,
+        "crisp_mono_verbs": mono_hits,
+        "plastic_idiom_count": idiom_total,
+        "plastic_idiom_per_1k": idiom_per_1k,
+        "plastic_idioms": idiom_hits,
+        "melodrama_overload_sentences": melodrama_sents,
+        "over_explained_hits": over_explained,
+        "verdict": verdict,
+        "advice": advice,
+    }
+
+
 def deep_syntax_findings(
     raw_text: str,
     *,
@@ -429,6 +594,64 @@ def deep_syntax_findings(
                 f"排版呼吸：检测到 {dense_runs} 处连续 3 段以上超 110 字无对白切分的手机竖屏密闭文字墙，建议穿插动作短段呼吸"
             )
 
+    # 6. 六查微观工法四把高精度检测刀（MRU倒装、纯设定说明书旁白、乒乓对白/伪科普台词、懒惰转场套话）
+    mru_hits: dict[str, int] = {}
+    for label, pat in MRU_INVERSION_PATTERNS.items():
+        cnt = len(re.findall(pat, narr))
+        if cnt:
+            mru_hits[label] = cnt
+    if mru_hits:
+        detail = "、".join(f"{k}×{v}" for k, v in mru_hits.items())
+        warns.append(f"微观工法·MRU因果倒装：{detail}，建议按「外部刺激→直觉本能→动作台词」语序扶正")
+
+    exposition_paras = 0
+    for p in non_dialogue_paras:
+        p_sents = [s.strip() for s in re.split(r"[。！？!?]+", p) if len(HAN_RE.findall(s)) >= 6]
+        if len(p_sents) >= 3 and len(EXPOSITION_MANUAL_RE.findall(p)) >= 2:
+            exposition_paras += 1
+    if exposition_paras:
+        warns.append(
+            f"微观工法·设定说明书旁白：检测到 {exposition_paras} 段连续脱离现场动作的百科设定灌水，建议转为卡脖子代价或交易筹码"
+        )
+
+    ping_pong_runs = 0
+    bare_run = 0
+    for p in paras:
+        outside_han = len(HAN_RE.findall(QUOTED.sub("", p)))
+        if p and p[0] in QUOTE_OPEN and outside_han <= 4 and len(HAN_RE.findall(p)) <= 36:
+            bare_run += 1
+            if bare_run == 8:
+                ping_pong_runs += 1
+        else:
+            bare_run = 0
+    pseudo_dialogue_hits = len(
+        [m.group(0) for q in QUOTED.findall(clean) for m in [PSEUDO_INFO_DIALOGUE_RE.search(q)] if m]
+    )
+    if ping_pong_runs or pseudo_dialogue_hits:
+        parts = []
+        if ping_pong_runs:
+            parts.append(f"连续 8 段以上无动作/沉默穿插的均质乒乓短对白({ping_pong_runs}处)")
+        if pseudo_dialogue_hits:
+            parts.append(f"“你知道的…”式伪科普台词({pseudo_dialogue_hits}处)")
+        warns.append(f"微观工法·乒乓对白/伪科普台词：{'；'.join(parts)}，建议引入话轮错位、沉默或交互器物打断")
+
+    lazy_trans_hits: dict[str, int] = {}
+    for label, pat in LAZY_TRANSITION_PATTERNS.items():
+        cnt = len(re.findall(pat, narr))
+        if cnt:
+            lazy_trans_hits[label] = cnt
+    if lazy_trans_hits:
+        detail = "、".join(f"{k}×{v}" for k, v in lazy_trans_hits.items())
+        warns.append(f"微观工法·懒惰转场套话：{detail}，建议改用物件叠化、声画错位或反讽跳切")
+
+    plastic_idiom_hits = {w: narr.count(w) for w in PLASTIC_FOUR_CHAR_IDIOMS if narr.count(w)}
+    plastic_idiom_total = sum(plastic_idiom_hits.values())
+    if plastic_idiom_total >= 4:
+        detail = "、".join(f"{k}×{v}" for k, v in list(plastic_idiom_hits.items())[:6])
+        warns.append(
+            f"文学声律·四字套词淤积：命中 {plastic_idiom_total} 处塑料四字成语套词（{detail}），建议换为精准单音节动词与骨相白描"
+        )
+
     meta = {
         "monotone_runs": monotone_runs,
         "balanced_antithesis": balanced_hits,
@@ -436,6 +659,12 @@ def deep_syntax_findings(
         "register_leaks": register_hits,
         "tail_moralizing": tail_hits,
         "mobile_dense_runs": dense_runs,
+        "mru_inversions": mru_hits,
+        "exposition_manuals": exposition_paras,
+        "ping_pong_runs": ping_pong_runs,
+        "pseudo_info_dialogues": pseudo_dialogue_hits,
+        "lazy_transitions": lazy_trans_hits,
+        "plastic_idioms": plastic_idiom_hits if plastic_idiom_total >= 4 else {},
         "delivery": delivery,
         "platform": platform,
         "total_issues": (
@@ -445,6 +674,12 @@ def deep_syntax_findings(
             + sum(register_hits.values())
             + len(tail_hits)
             + dense_runs
+            + sum(mru_hits.values())
+            + exposition_paras
+            + ping_pong_runs
+            + pseudo_dialogue_hits
+            + sum(lazy_trans_hits.values())
+            + (plastic_idiom_total if plastic_idiom_total >= 4 else 0)
         ),
     }
     return warns, meta
@@ -495,6 +730,7 @@ def run_mechanical_precheck(
 
     rhythm = burstiness(raw) or {}
     rhythm["dialogue_share"] = dialogue_share(raw)
+    prosody_ref = analyze_chinese_prosody(raw)
 
     band_out = None
     length_status = "ok"
@@ -517,6 +753,7 @@ def run_mechanical_precheck(
         "ai": ai,
         "deep_syntax": deep_meta,
         "rhythm_reference": rhythm,
+        "prosody_reference": prosody_ref,
         "problems": problems,
         "warnings": warnings,
     }

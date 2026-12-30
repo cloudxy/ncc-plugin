@@ -124,5 +124,6 @@
 | 置信级（`confidence`） | 原文明说、强推断、弱推断 | technique add --confidence；拆书抽取 |
 | 叙事线（三线织网）（`promise_lines`） | 明线、暗线、灰线 | promise add --line、promise list --line、sandbox |
 | 白金断章钩五型（兼容自由命名）（`hook_types`） | 半步揭晓钩、绝境悬刀钩、开箱前夜钩、装逼抬手钩、人性背刺钩 | chapter hook --type、场景卡章尾断章、sandbox |
+| 整稿余韵落点四型（`ending_landings`） | 器物定格、未尽台词留白、反讽回响、物候横切 | 整稿/试写场景卡章尾落点 |
 | 弧光显影刻度（`arc_stages`） | 旧活法奏效、裂痕初现、至暗拷问、反差证道、平弧殉道加码 | soul --arc-stage、sandbox、写手包行为反差提示 |
 | 写作模式（`writing_modes`） | 建筑师、园丁、混合 | init --mode、mode |

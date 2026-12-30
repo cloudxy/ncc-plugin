@@ -6,17 +6,15 @@ when_to_use: "User says /ncc-review, 审第N章, 打回重写, 全书体检, 比
 
 # 审稿与修订闭环（三层评价）
 
-设计来源：Openwrite 的审稿 DAG（证据锚点／SHA 绑定／强制复评）＋ InkOS 的「审计产 observation、修订是显式独立动作」＋ sdlc-workflow 的「产出者不批准」铁律 ＋ v0.3 的三层评价（D13）。
-
 每份AI创作成果按类型评分，提供分项、原文证据、总分和处理建议；规则唯一见[AI内容评分与自动处理](references/quality-scoring.md)。分数是当前量表下的模型评价，硬伤、故事审和作者权限各自保留。关键章仍做版本比较与读者记忆测试。
 
 | 层 | 审什么 | 谁审 | 什么时候 | 输出 |
 |---|---|---|---|---|
-| 硬伤层 | 连贯逻辑、正典一致、情节承诺（承诺推进、知情越权、场景卡的翻转与两难是否写出来）、角色关系中有据可查的 OOC、契约（毒点、签约点）、底蕴（知识点清单是否写对、有无出处、时代错置与称谓）、AI 味 | 常规章：continuity 一人（含契约与毒点）＋脚本；兑现章、关键章、开篇：加 pulse（D17，`review plan` 给结论） | 每章，正文写完后 | 通过／不通过＋定位 |
+| 硬伤层 | 连贯逻辑、正典一致、情节承诺（承诺推进、知情越权、场景卡的翻转与两难是否写出来）、角色关系中有据可查的 OOC、契约（毒点、签约点）、底蕴（知识点清单是否写对、有无出处、时代错置与称谓）、AI 味 | 常规章：continuity 一人（含契约与毒点）＋脚本；兑现章、关键章、开篇：加 pulse（`review plan` 给结论） | 每章，正文写完后 | 通过／不通过＋定位 |
 | 故事层 | 场景卡：翻转、两难、目标情感、风险升级、人物欲望与需要、意料之外情理之中、一个画面 | story-editor（关键章作者过目） | 每章，**正文写之前**（见 ncc-write Step 2） | 通过／退回＋推荐改法 |
 | 品质层 | 按P1–P5量表评估当前成果 | pulse的quality任务独立评分；关键章另做成对比较与reader记忆测试 | 每份AI成果 | 分项、证据、总分、路由；关键章另给比较理由 |
 
-八个检查类别（D11）保留在 [references/review-domains.md](references/review-domains.md)，分别归入上面三层。
+八个检查类别保留在 [references/review-domains.md](references/review-domains.md)，分别归入上面三层。
 
 **章定稿闸** ＝ 硬伤层通过 ∧ 场景卡已过故事审且之后未改动 ∧（关键章）作者已选定版本 ∧ 评审SHA与正文一致 ∧ AI正文有当前有效评分且达标或作者明确选稿。`complete`检查这些绑定；严重硬伤与缺证据不能靠高分绕过。
 
@@ -32,7 +30,7 @@ when_to_use: "User says /ncc-review, 审第N章, 打回重写, 全书体检, 比
 8. **两版比较**（作者说"比一比这两版"）：直接走第 5 步的成对比较。
 
 9. **文风放行与深层句法体检**：作者认定"有意为之"的原句，按 `../ncc/references/craft-canon.md` 的"文风诊断八问"写进 `03-文风/放行清单.md`（附章号与理由），机械检查不再计入；另可用 `ncc_state.py prose deep-check` 查均质句长、平衡对偶、安全隐喻与段尾升华，用 `prose blind-voice` 做遮名对白盲测。
-10. **读者画像与热力**（M6-2）：开篇至少 2 个画像各读一遍；各画像的反应用 `feedback add --persona` 登记，`ncc_state.py heat` 合成弃读热力；"我在等什么"与 `reader-now` 对照，看承诺台账准不准。
+10. **读者画像与热力**：开篇至少 2 个画像各读一遍；各画像的反应用 `feedback add --persona` 登记，`ncc_state.py heat` 合成弃读热力；"我在等什么"与 `reader-now` 对照，看承诺台账准不准。
 11. **五轮全稿修订、症状急救与非覆盖式主编讲评**：单卷或整稿大修先跑 `ncc_state.py clinic reverse-audit` 倒列场景删留，再按 `clinic pass-init|pass-advance` 分五轮留档精修；连载防注水可跑 `clinic mediocrity-check`；遇开篇慢热/追读掉量/中段写崩/人物串台等症状用 `clinic rescue` 按最小改动半径开方；作者自写稿要求讲评时走 `ncc_state.py coach critique`，绝不覆写原稿。
 
 ## 边界

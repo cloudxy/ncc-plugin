@@ -35,6 +35,8 @@ def register_brief(sub):
 
 def register_pack(sub):
     p = sub.add_parser("pack"); p.add_argument("book_dir"); p.add_argument("seq", type=int); p.add_argument("--note")
+    p.add_argument("--no-craft", action="store_true", dest="no_craft")
+    p.add_argument("--with-exemplar", action="store_true", dest="with_exemplar")
     p.set_defaults(fn=cmd_pack)
 
 

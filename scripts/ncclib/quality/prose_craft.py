@@ -14,6 +14,7 @@ from ncc_shared.craft import CraftEngine
 from ncc_shared.quality.mechanical import (
     HAN_RE,
     QUOTED,
+    analyze_chinese_prosody,
     burstiness,
     deep_syntax_findings,
     han_count,
@@ -23,6 +24,7 @@ from ncc_shared.quality.mechanical import (
 from ..foundation.core import (
     AUTHOR_DIR,
     STYLE_ANCHOR,
+    WORK,
     L,
     book_root,
     chapter_file,
@@ -155,6 +157,8 @@ def _cmd_dialogue_box(a):
                     "fear": section(raw, "恐惧") or "（待补）",
                     "voice": section(raw, "声音") or "（待补四维声口：句长/职业词/施压方式/失态小动作）",
                     "detail": section(raw, "标志细节") or "（待补旧癖或磨损细节）",
+                    "defense": section(raw, "防御机制") or section(raw, "面具与阴影") or "",
+                    "relations": section(raw, "关系") or "",
                 }
             )
         else:
@@ -165,19 +169,33 @@ def _cmd_dialogue_box(a):
                     "fear": "（未建人物卡，写清他最怕失去的筹码）",
                     "voice": "（定义句长、口癖禁忌、施压方式与失态动作）",
                     "detail": "（绑定一件随身物件或职业习惯）",
+                    "defense": "",
+                    "relations": "",
                 }
             )
+    prof_map = {p["name"]: p for p in profiles}
+    engine = CraftEngine()
+    constellation_tensions = engine.build_constellation_tension(prof_map, names, role="writer")
+    tactic_hint = (getattr(a, "tactic", "") or "").strip()
+    matrix = engine.query_narrative_matrix("turns", tactic_hint or (a.conflict or ""), role="writer")
+    tactics = (matrix.get("sections") or {}).get("turn_taking_tactics") or []
+    if not tactics:
+        tactics = (engine.query_narrative_matrix("turns", "", role="writer").get("sections") or {}).get("turn_taking_tactics") or []
+    picked_tactics = tactics[:2]
     payload = {
         "book": d.get("title"),
         "chars": profiles,
         "conflict": a.conflict or "争夺不可兼得的有限筹码",
         "prop_anchor": a.prop or "桌上的一份关键文书或日常器物",
         "narrative_distance": a.distance or "近贴自由间接",
+        "turn_taking_tactics": picked_tactics,
+        "constellation_tensions": constellation_tensions,
         "subtext_rules": [
             "表层话术：双方都拿体面理由或规矩说事，绝不直接喊出“我恨你/你太自私”",
             "底层意图：每句台词都在试探底牌、推卸代价或逼对方先亮筹码",
             "道具支点：把情绪落到交互器物状态变化上（推回、按住、折角、倒满、扣下）",
             "叙述距离：删去“他心想/他觉得”，让视线挑选和叙述语调直接带出视角人物偏见与内心沉默",
+            "反乒乓对话：禁止一问一答等长轮流接球，每两三轮用沉默、错位答非所问或器物动作打断节拍",
         ],
     }
     if getattr(a, "json", False):
@@ -187,6 +205,14 @@ def _cmd_dialogue_box(a):
     print(f"- 冲突焦点：{payload['conflict']}")
     print(f"- 交互道具支点：{payload['prop_anchor']}")
     print(f"- 叙述距离档位：{payload['narrative_distance']}")
+    if picked_tactics:
+        print("## 推荐话轮博弈招式")
+        for tac in picked_tactics:
+            print(f"- [{tac.get('id')} {tac.get('name')}] {tac.get('writer_safe')}")
+    if constellation_tensions:
+        print("## 人物共轭星座与镜像张力")
+        for ct_line in constellation_tensions:
+            print(f"- {ct_line}")
     for prof in profiles:
         print(f"## {prof['name']}")
         print(f"- 欲望：{prof['desire']}")
@@ -254,6 +280,22 @@ def _cmd_blind_voice(a):
                 warnings.append(
                     f"声口雷同风险：{sp_a}（均长 {st_a['avg_han']} 字）与 {sp_b}（均长 {st_b['avg_han']} 字）节奏接近，建议强化职业语汇、句长差或施压习惯"
                 )
+    # 乒乓对白对称度与伪科普台词检测
+    bare_quote_run = 0
+    max_bare_run = 0
+    for p in paras:
+        outside_han = len(HAN_RE.findall(QUOTED.sub("", p)))
+        if p and p[0] in "“「『\"" and outside_han <= 4:
+            bare_quote_run += 1
+            max_bare_run = max(max_bare_run, bare_quote_run)
+        else:
+            bare_quote_run = 0
+    if max_bare_run >= 6:
+        warnings.append(f"乒乓对白风险：存在连续 {max_bare_run} 段纯引号无动作/沉默打断的均质问答，建议插入器物动作或错位话轮")
+    pseudo_info_re = re.compile(r"(?:你知道的|你应该记得|正如你所知|众所周知)[，,][^”」』\"]{2,25}(?:三年前|去年|当年|一直|规则|规矩)")
+    pseudo_hits = [q[:36] for _, q in turns if pseudo_info_re.search(q)]
+    if pseudo_hits:
+        warnings.append(f"伪科普台词风险：命中 {len(pseudo_hits)} 处“你知道的…”式向读者解释背景的对白（如「{pseudo_hits[0]}」）")
 
     masked_quiz = []
     for sp, q in turns[:16]:
@@ -355,10 +397,29 @@ def _cmd_learn_diff(a):
     rev_lines = [ln.strip() for ln in strip_md(rev_raw).splitlines() if ln.strip()]
     sm = difflib.SequenceMatcher(None, draft_lines, rev_lines)
     sample_pairs: list[dict[str, str]] = []
+    local_slice_candidates: list[dict[str, object]] = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "replace" and i1 < i2 and j1 < j2:
-            sample_pairs.append({"before": draft_lines[i1][:90], "after": rev_lines[j1][:90]})
-        if len(sample_pairs) >= 3:
+            if len(sample_pairs) < 3:
+                sample_pairs.append({"before": draft_lines[i1][:90], "after": rev_lines[j1][:90]})
+            before_blk = "\n".join(draft_lines[i1:i2]).strip()[:380]
+            after_blk = "\n".join(rev_lines[j1:j2]).strip()[:380]
+            if han_count(before_blk) >= 20 and han_count(after_blk) >= 20:
+                move_tag = "去修饰提动词" if any(tok in before_blk and tok not in after_blk for tok in _FILLER_TOKENS) else (
+                    "压缩凝练去水" if han_count(after_blk) < han_count(before_blk) else "画面与话轮精修"
+                )
+                local_slice_candidates.append(
+                    {
+                        "id": f"LOCAL-{now()[:10]}-{len(local_slice_candidates) + 1:02d}",
+                        "scene_type": "本书作者改稿高光切片",
+                        "title": move_tag,
+                        "before": before_blk,
+                        "after": after_blk,
+                        "moves": [f"{move_tag}（源自 {draft_path.name} → {rev_path.name}）"],
+                        "created_at": now(),
+                    }
+                )
+        if len(sample_pairs) >= 3 and len(local_slice_candidates) >= 3:
             break
 
     distilled_habits: list[str] = []
@@ -410,6 +471,21 @@ def _cmd_learn_diff(a):
             }
         )
         write_json(growth_path, growth)
+
+        # P1 本书自有高光切片回流：经铁律九核验后写入 .ncc/文风切片/exemplars.json（供 pack 优先回流）
+        local_saved = 0
+        if local_slice_candidates:
+            ex_path = book_dir / WORK / "文风切片" / "exemplars.json"
+            ex_store = read_json(ex_path, {"items": []})
+            items = list(ex_store.get("items") or [])
+            for cand in local_slice_candidates:
+                blob = f"{cand['before']}\n{cand['after']}"
+                if not writer_input_problems(d, blob):
+                    items.append(cand)
+                    local_saved += 1
+            ex_store["items"] = items[-12:]
+            ex_store["updated_at"] = now()
+            write_json(ex_path, ex_store)
         applied = True
 
     payload = {
@@ -422,6 +498,7 @@ def _cmd_learn_diff(a):
         "habits": distilled_habits,
         "sample_pairs": sample_pairs,
         "applied_to_style_anchor": applied,
+        "local_exemplars_saved": local_saved if applied else 0,
     }
     if getattr(a, "json", False):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -435,12 +512,74 @@ def _cmd_learn_diff(a):
         print(f"OK 已通过铁律九校验并写入 {STYLE_ANCHOR} 与成长档案")
 
 
+def _cmd_blocking(a):
+    book_dir = Path(a.book_dir)
+    load(book_dir)
+    chars = split_names(a.chars) if getattr(a, "chars", "") else []
+    terrain = (getattr(a, "terrain", "") or "").strip()
+    conflict = (getattr(a, "conflict", "") or "").strip()
+    if not chars and getattr(a, "seq", None) is not None:
+        cp = scene_path(book_dir, a.seq)
+        if cp.is_file():
+            txt = cp.read_text(encoding="utf-8")
+            cdir = book_dir / L("characters")
+            if cdir.is_dir():
+                chars = [p.stem for p in sorted(cdir.glob("*.md")) if not p.stem.endswith("-采访") and p.stem in txt]
+            if not conflict:
+                m_t = re.search(r"翻转[：:]\s*([^\n]+)", txt)
+                conflict = m_t.group(1).strip() if m_t else ""
+    if not chars:
+        chars = ["主角", "核心对手", "旁观关键人"]
+    blk = CraftEngine().build_spatial_blocking(chars, terrain_hint=terrain, conflict_hint=conflict, role="writer")
+    if getattr(a, "json", False):
+        print(json.dumps(blk, ensure_ascii=False, indent=2))
+        return
+    print(f"# 空间三角调度卡：{' / '.join(blk.get('characters') or chars)}")
+    for el in blk.get("elements") or []:
+        print(f"- {el}")
+    chrono = blk.get("chronotope") or {}
+    if chrono.get("name"):
+        print(f"- 时空体诗学隐喻[{chrono['name']}]：{chrono.get('writer_safe') or ''}")
+
+
+def _cmd_prosody(a):
+    path, _, _, raw = _resolve_target_text(Path(a.target), getattr(a, "seq", None))
+    res = analyze_chinese_prosody(raw)
+    res["file"] = str(path)
+    if getattr(a, "json", False):
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    print(f"# 汉语声律气口与语言肌理报告：{path.name}（{res['han_words']} 字｜结论：{res['verdict']}）")
+    print(
+        f"- 句数：{res['sentence_count']}｜短句落钉率(2–7字)：{res['short_landing_rate']}"
+        f"｜奇偶句交错率：{res['odd_even_alternation_rate']}"
+    )
+    print(
+        f"- 单音节骨相动词：{res['crisp_mono_verb_count']} 处（{res['crisp_mono_per_1k']}/千字）"
+        f"｜四字套词：{res['plastic_idiom_count']} 处（{res['plastic_idiom_per_1k']}/千字）"
+    )
+    print(
+        f"- 煽情同步过载句：{res['melodrama_overload_sentences']} 处"
+        f"｜喂饭式满溢解释：{res['over_explained_hits']} 处"
+    )
+    if res["advice"]:
+        print("## 调优建议")
+        for adv in res["advice"]:
+            print(f"- {adv}")
+    else:
+        print("- 汉语声律顿挫与克制留白俱佳。")
+
+
 def cmd_prose(a):
     act = a.action
     if act == "assemble":
         _cmd_assemble(a)
     elif act == "dialogue-box":
         _cmd_dialogue_box(a)
+    elif act == "blocking":
+        _cmd_blocking(a)
+    elif act == "prosody":
+        _cmd_prosody(a)
     elif act == "blind-voice":
         _cmd_blind_voice(a)
     elif act == "deep-check":

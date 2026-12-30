@@ -5,7 +5,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from ..foundation.core import (DARK_LINE_COOL, EVENTS, FACTS, KNOWLEDGE, NON_READER_TYPES, OPEN_STATES, PROMISE_LINES, PROMISES, PROMISE_PREFIX, PROMISE_TYPES, as_int, current_chapter, die, ledger, load, mood_of, next_id, open_unit, parse_window, read_json, save, scene_path, split_names, unit_for_chapter, write_json)
+from ..foundation.core import (DARK_LINE_COOL, EVENTS, FACTS, KNOWLEDGE, L, NON_READER_TYPES, OPEN_STATES, PROMISE_LINES, PROMISES, PROMISE_PREFIX, PROMISE_TYPES, as_int, chapter_file, current_chapter, die, ledger, load, mood_of, next_id, open_unit, parse_window, read_json, save, scene_path, split_names, unit_for_chapter, write_json)
 
 
 def _written_chapter_seqs(book_dir: Path, d: dict) -> set:
@@ -444,6 +444,8 @@ def cmd_promise(a):
             when = f" 窗口{w[0]}-{w[1]}" if w else (f" 最晚{p['deadline']}" if p.get("deadline") else "")
             ltag = f"·{p['line']}" if p.get("line") else ""
             extra = f"｜伪装:{p['surface_cover']}" if p.get("surface_cover") else ""
+            if p.get("conjugate_with"):
+                extra += f"｜共轭:{p['conjugate_with']}"
             if getattr(a, "show_truth", False) and p.get("true_meaning"):
                 extra += f"｜真相:{p['true_meaning']}"
             ch_val = p.get("created_ch")
@@ -494,9 +496,16 @@ def cmd_promise(a):
             rec["surface_cover"] = a.cover
         if getattr(a, "truth", None):
             rec["true_meaning"] = a.truth
+        conj_id = (getattr(a, "conjugate_with", None) or "").strip()
+        if conj_id:
+            rec["conjugate_with"] = conj_id
+            partner = next((x for x in items if x.get("id") == conj_id), None)
+            if partner and not partner.get("conjugate_with"):
+                partner["conjugate_with"] = pid
         items.append(rec)
         ch_msg = f"第{created_val}章" if created_val is not None else "待埋设"
-        msg = f"OK {pid} [{a.type}{('·' + a.line) if getattr(a, 'line', None) else ''}] {ch_msg}建立"
+        conj_msg = f"（共轭绑定 {conj_id}）" if conj_id else ""
+        msg = f"OK {pid} [{a.type}{('·' + a.line) if getattr(a, 'line', None) else ''}] {ch_msg}建立{conj_msg}"
     elif a.action == "verify":
         p = next((x for x in items if x["id"] == a.id), None)
         if not p:
@@ -631,11 +640,19 @@ def cmd_promise(a):
                     p["true_meaning"] = a.truth
                 else:
                     p.pop("true_meaning", None)
+            if getattr(a, "stage", None) is not None:
+                p["current_stage"] = int(a.stage)
+                stages = p.setdefault("motif_stages", {})
+                if getattr(a, "motif_state", None):
+                    stages[str(int(a.stage))] = a.motif_state
+            if getattr(a, "motif_state", None):
+                p["motif_state"] = a.motif_state
             p.setdefault("progress", []).append({"ch": a.ch, "note": a.note or ""})
             p["status"] = "推进中"
             if "plan_state" in p:
                 p["plan_state"] = "planted"
-            msg = f"OK {a.id} 第{a.ch}章推进"
+            stage_msg = f"（母题第{p['current_stage']}阶：{p.get('motif_state') or '已进阶'}）" if getattr(a, "stage", None) is not None else ""
+            msg = f"OK {a.id} 第{a.ch}章推进{stage_msg}"
         elif a.action == "resolve":
             p["status"] = "已兑现"
             p["resolved_ch"] = a.ch
@@ -680,15 +697,19 @@ def cmd_know(a):
         for k in items:
             if a.who and a.who not in k.get("known_by", []) and a.who not in k.get("unknown_to", []):
                 continue
-            print(f"{k['id']} 第{k.get('since_ch')}章 知道:{','.join(k.get('known_by', [])) or '无'} "
+            subj = " [主观偏差]" if k.get("subjective") else ""
+            print(f"{k['id']} 第{k.get('since_ch')}章{subj} 知道:{','.join(k.get('known_by', [])) or '无'} "
                   f"不知道:{','.join(k.get('unknown_to', [])) or '无'}  {k['fact']}")
         return
     if a.action == "add":
         kid = next_id(items, "K")
-        items.append({"id": kid, "fact": a.fact, "since_ch": a.ch,
-                      "known_by": split_names(a.known_by), "unknown_to": split_names(a.unknown_to),
-                      "log": []})
-        msg = f"OK {kid} 第{a.ch}章登记"
+        rec = {"id": kid, "fact": a.fact, "since_ch": a.ch,
+               "known_by": split_names(a.known_by), "unknown_to": split_names(a.unknown_to),
+               "log": []}
+        if getattr(a, "subjective", False) or "[主观偏差]" in (a.fact or ""):
+            rec["subjective"] = True
+        items.append(rec)
+        msg = f"OK {kid} 第{a.ch}章登记" + (" [主观偏差]" if rec.get("subjective") else "")
     else:  # learn
         k = next((x for x in items if x["id"] == a.id), None)
         if not k:
@@ -793,3 +814,86 @@ def cmd_plight(a):
         return
     lines = plight_lines(d)
     print("\n".join(["## 主角当下处境（四维挤压）"] + (lines or ["- （未登记，用 plight --overhead/--peers/--shortfall/--leverage 设置）"])))
+
+
+def dormant_old_accounts(
+    book_dir: Path,
+    d: dict,
+    ref_seq: int,
+    *,
+    min_gap: int = 10,
+    limit: int = 3,
+) -> list[str]:
+    """零负担翻旧账唤醒：从既有台账与人物卡自动捞出沉睡 >=min_gap 章的故人、旧物与前尘留痕。"""
+    if ref_seq <= min_gap:
+        return []
+    candidates: list[tuple[int, str]] = []
+    cutoff = ref_seq - min_gap
+
+    # 1. 沉睡故人（建卡角色在早期场景卡或正文出现过，但近 min_gap 章未再露面）
+    char_dir = book_dir / L("characters")
+    if char_dir.is_dir():
+        chs = sorted(d.get("chapters", []), key=lambda x: as_int(x.get("seq")) or 0)
+        text_cache: dict[int, str] = {}
+        for ch in chs:
+            seq = as_int(ch.get("seq"))
+            if seq is None or seq >= ref_seq:
+                continue
+            parts = []
+            sp = scene_path(book_dir, seq)
+            if sp.is_file():
+                parts.append(sp.read_text("utf-8", errors="ignore"))
+            cf = chapter_file(book_dir, ch)
+            if cf and cf.is_file():
+                parts.append(cf.read_text("utf-8", errors="ignore"))
+            if parts:
+                text_cache[seq] = "\n".join(parts)
+        for cp in sorted(char_dir.glob("*.md")):
+            if cp.stem.endswith("-采访"):
+                continue
+            last_seen = 0
+            for seq, txt in text_cache.items():
+                if cp.stem in txt:
+                    last_seen = max(last_seen, seq)
+            if 0 < last_seen <= cutoff:
+                gap = ref_seq - last_seen
+                candidates.append((gap + 2, f"故人「{cp.stem}」（上次露面第{last_seen}章，已沉睡{gap}章）"))
+
+    # 2. 沉睡旧物与旧承诺（已埋且开放，严格不泄未揭晓里层真相）
+    for p in ledger(book_dir, PROMISES).get("items", []):
+        if p.get("status") not in OPEN_STATES or p.get("type") == "暂定决策":
+            continue
+        if is_dropped(p) or promise_needs_verify(p) or promise_plan_state(p) == "planned":
+            continue
+        last_t = promise_last_touch(p)
+        if last_t is not None and 0 < last_t <= cutoff:
+            gap = ref_seq - last_t
+            label = p.get("surface_cover") or p.get("content") or ""
+            candidates.append((gap + 1, f"旧物/旧账「{label[:26]}」（{p['id']}，已沉睡{gap}章）"))
+
+    # 3. 早期前尘留痕（失去/旧伤/欠债/抵押/诺言等状态事件）
+    ev_items = read_json(book_dir / EVENTS, {"events": []}).get("events", [])
+    for ev in ev_items:
+        ev_ch = as_int(ev.get("ch") if ev.get("ch") is not None else ev.get("chapter"))
+        if ev_ch is None or not (0 < ev_ch <= cutoff):
+            continue
+        attr = str(ev.get("attr") or ev.get("attribute") or "")
+        new_val = str(ev.get("new") or "")
+        reason = str(ev.get("reason") or "")
+        ev_blob = f"{attr} {new_val} {reason}"
+        if any(k in ev_blob for k in ("失去", "伤", "欠", "债", "诺", "痕", "裂", "抵押", "当掉", "毁", "断", "丢")):
+            ent = str(ev.get("entity") or "主角")
+            val = (new_val or reason)[:24]
+            gap = ref_seq - ev_ch
+            candidates.append((gap, f"前尘留痕「{ent}·{attr}：{val}」（第{ev_ch}章）"))
+
+    candidates.sort(key=lambda pair: (-pair[0], pair[1]))
+    seen: set[str] = set()
+    out: list[str] = []
+    for _, line in candidates:
+        if line not in seen:
+            seen.add(line)
+            out.append(line)
+        if len(out) >= max(1, limit):
+            break
+    return out

@@ -152,8 +152,8 @@ v0.1 书用 `ncc_state.py migrate` 升级：`ideation→founding`、`golden→op
 | 素材流（M5-1） | `skills/ncc-new/references/material.md`；`素材/<八域>/M-NNNN.md`（跨书 `{book_root}/_作者/素材/`）；必填三项：来源、内容、可用处；`material add/list/check` |
 | 素材进场景 | 场景卡写"素材：M-NNNN"（`scene check` 查编号）；`pack` 带内容与可用处、不带来源；转述、传闻、拆书三类附提示（脱敏、只当人物说法、只借写法） |
 | 素材回顾 | 单元与卷复盘底稿列出本段用到的素材与从未用过的素材 |
-| 作者资产（M5-2） | novel_guide「12 代入感」「13 规避点」整理成判据（`review-domains.md` 的"代入感与规避点"）：长段、长句、对白流进 `check_chapter.py`（只告警）；低潮不过章进硬伤层；主角在场、章尾落点进故事审清单；标志细节进人物卡；新手档推荐偏稳进 guidance |
-| 小说底盘 | `ncc.config.yaml` 的 `setting_base_candidates`；worldbuilder 只读内容文件、标 `底盘:` 来源、改成只对本书有效 |
+| 原生阅读规避点 | 长段、长句、对白流进 `check_chapter.py`（只告警）；低潮不过章进硬伤层；主角在场、章尾落点进故事审清单；标志细节进人物卡；新手档推荐偏稳进 guidance |
+| 原生设定与工艺原型库 | `src/ncc_shared/resources/craft_substrate.json` 与 `ncc-prepare` 通用素材库；worldbuilder 借用原型时改写成只对本书有效的规则并附量纲，不耦合任何外部本机路径 |
 | 拆书逆向夹校（M5-3） | 拆书新增质感细节样本、机制因果链样本、对标书的书魂与契约；与作者素材互校：事实以亲历和文献为准，写法可以借 |
 | 不合理却存在（M5-4） | 世界观圣经"社会洞察"清单加一栏"对应书魂'世界的不公'哪一面"；`gate settings` 查这一节不为空 |
 

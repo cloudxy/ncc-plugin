@@ -75,6 +75,7 @@ from ncc_data.persistence.models import (
     utcnow,
 )
 from ncc_shared.capabilities import match_domain_cards_for_role
+from ncc_shared.craft import CraftEngine
 from ncc_shared.errors import DomainError, require
 from ncc_shared.quality.mechanical import run_mechanical_precheck
 from ncc_shared.quality.policy import POLICY, POLICY_HASH
@@ -972,6 +973,36 @@ class Worker:
                             matched_cards = match_domain_cards_for_role("outliner", plan_corpus)
                             if matched_cards:
                                 packet["domain_cards"] = matched_cards
+                            book_stub = {
+                                "title": scope.name,
+                                "route": ((scope.config or {}).get("route") or {}) if isinstance(scope.config, dict) else {},
+                                "soul": founding_cfg if isinstance(founding_cfg, dict) else {},
+                            }
+                            plan_craft = CraftEngine().assemble_brief_craft_lines(
+                                "outliner",
+                                book_stub,
+                                current_scene_text=plan_corpus[:600],
+                            )
+                            if plan_craft:
+                                packet["narrative_craft"] = plan_craft
+                    elif stage == "write" and role_compiler_on and is_chapter_target(target_kind):
+                        book_stub = {
+                            "title": scope.name,
+                            "route": ((scope.config or {}).get("route") or {}) if isinstance(scope.config, dict) else {},
+                            "soul": founding_cfg if isinstance(founding_cfg, dict) else {},
+                        }
+                        scene_src = str(packet.get("scene_plan") or safe_objective or "")[:800]
+                        craft_lines = CraftEngine().assemble_writer_craft_block(
+                            book_stub,
+                            scene_src,
+                            include_exemplar=False,
+                        )
+                        forbidden_tokens = tuple(canaries.get("forbidden_strings") or ())
+                        safe_lines = [
+                            ln for ln in craft_lines if not any(tok and tok in ln for tok in forbidden_tokens)
+                        ]
+                        if safe_lines:
+                            packet["craft_guidance"] = safe_lines
                     gate_stage = stage
                     active_substage = None
                 elif stage == "judge_plan":

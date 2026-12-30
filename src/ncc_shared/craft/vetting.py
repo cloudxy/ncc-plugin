@@ -46,6 +46,9 @@ _WRITER_FORBIDDEN_FIELDS = frozenset(
         "pitfalls",
         "poison_list",
         "midgame_trap",
+        "reviewer_only",
+        "line_anatomy",
+        "common_traps",
     }
 )
 

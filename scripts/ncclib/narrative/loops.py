@@ -1,14 +1,18 @@
 """循环与收束：单元、卷、收束、读者反馈、团队、作者可持续、复盘底稿（含记忆整理、技法结算、对标基线、进化提议）。"""
 
+from __future__ import annotations
+
 import datetime
 import hashlib
 import re
 import sys
 from pathlib import Path
+from ncc_shared.craft import CraftEngine
 from ..foundation.core import (DARK_LINE_COOL, L, MEMORY_CFG, MEMORY_LOG, SANDBOX_DIR, TRACK_PLAYBOOK, as_int, book_root, next_seq, read_jsonl, scene_path, EVENTS, FEEDBACK_KINDS, FEEDBACK_SOURCES, FINALE_LIST, FINALE_REQUIRED, KNOWLEDGE, NON_READER_TYPES, OPEN_STATES, PROMISES, READER_DATA, REVIEW_DIR, TEAM_POSITIONS, UNIT_REVIEW_REQUIRED, VOLUME_REVIEW_REQUIRED, current_chapter, die, ensure_m3_fields, ledger, load, load_cfg, mood_of, normalize_domain, now, open_unit, open_volume, range_chapters, read_json, save, unit_for_chapter, write_json)
 from .ledgers import (
     chapter_touches,
     dark_line_cooling,
+    dormant_old_accounts,
     dropped_ch,
     infer_line,
     is_dropped,
@@ -597,6 +601,80 @@ def sandbox_lines(book_dir: Path, d: dict, lo: int = None, hi: int = None):
     has_real_plight = bool(pl) and not any("隔离未来情报" in x for x in pl)
     if not has_real_plight or not (u and u.get("countdown")):
         findings.append("- **[战前引导项] 高压处境锁待加固**：开战前建议补全 `plight` 四维挤压账与单元 `--countdown` 悬顶倒计时（旧书不阻断续写）。")
+
+    # 中盘防塌腰雷达（Mid-Book Sag Radar：章数 >= 8 时自动巡检角色蒸发、情绪单色、犯中求避同题扎堆）
+    all_chs = sorted(d.get("chapters", []), key=lambda x: x.get("seq", 0))
+    if hi >= 8 or len(all_chs) >= 8:
+        char_dir = book_dir / L("characters")
+        if char_dir.is_dir():
+            vanished = []
+            for cp in sorted(char_dir.glob("*.md")):
+                if cp.stem.endswith("-采访"):
+                    continue
+                last_seen = 0
+                for c_item in all_chs:
+                    sc_p = scene_path(book_dir, c_item["seq"])
+                    if sc_p.is_file() and cp.stem in sc_p.read_text("utf-8"):
+                        last_seen = max(last_seen, c_item["seq"])
+                if 0 < last_seen <= hi - 10:
+                    vanished.append(f"{cp.stem}（已掉线 {hi - last_seen} 章）")
+            if vanished:
+                findings.append(f"- **[中盘防塌腰雷达] 核心建卡角色蒸发预警**：{'、'.join(vanished[:4])}，建议在本单元借事件或后台动态自然召回。")
+        recent_moods = []
+        for c_item in all_chs[-8:]:
+            m_obj = mood_of(c_item) if c_item.get("mood") else None
+            if m_obj and m_obj.get("colors"):
+                recent_moods.append(m_obj["colors"][0])
+        if len(recent_moods) >= 6:
+            top_color = max(set(recent_moods), key=recent_moods.count)
+            if recent_moods.count(top_color) >= 6:
+                findings.append(f"- **[中盘防塌腰雷达] 情绪调色板单一预警**：近 {len(recent_moods)} 章有 {recent_moods.count(top_color)} 章同属「{top_color}」，建议穿插笑/叹/甜/闲笔换气。")
+        recent_scene_pairs = []
+        for s_seq in range(max(1, lo - 10), hi + 1):
+            sp = scene_path(book_dir, s_seq)
+            if sp.is_file():
+                recent_scene_pairs.append((s_seq, sp.read_text("utf-8")))
+        collisions = CraftEngine().detect_scene_collision(recent_scene_pairs)
+        for col in collisions[:2]:
+            chs_txt = "、".join(f"第{n}章" for n in col["recent_chapters"])
+            findings.append(f"- **[中盘防塌腰雷达·犯中求避]** 同类桥段「{col['archetype']}」近期扎堆（{chs_txt}）：{col['avoidance_plan']}")
+
+    # 共轭双线共振核查：绑为共轭对的活跃线索若本轮一端推进而另一端全轮静默，发出对位提醒
+    window_touched_ids = set()
+    for seq in range(lo, hi + 1):
+        for pid_t, _ in chapter_touches(items, seq):
+            window_touched_ids.add(pid_t)
+        sp_c = scene_path(book_dir, seq)
+        op_c = book_dir / L("chapter_outlines") / f"ch-{seq:04d}.md"
+        txt_c = (sp_c.read_text("utf-8") if sp_c.is_file() else "") + "\n" + (op_c.read_text("utf-8") if op_c.is_file() else "")
+        for p_item in active:
+            if p_item["id"] in txt_c:
+                window_touched_ids.add(p_item["id"])
+    active_by_id = {p_item["id"]: p_item for p_item in active}
+    seen_conj_pairs = set()
+    for p_item in active:
+        partner_id = str(p_item.get("conjugate_with") or "").strip()
+        if not partner_id or partner_id not in active_by_id:
+            continue
+        pair_key = tuple(sorted((p_item["id"], partner_id)))
+        if pair_key in seen_conj_pairs:
+            continue
+        seen_conj_pairs.add(pair_key)
+        a_hit = p_item["id"] in window_touched_ids
+        b_hit = partner_id in window_touched_ids
+        if a_hit != b_hit:
+            moving = p_item["id"] if a_hit else partner_id
+            silent = partner_id if a_hit else p_item["id"]
+            findings.append(
+                f"- **[共轭叙事对位提醒]** 共轭线 {moving} 在本轮活跃推进，但配对线 {silent} 全轮静默脱钩，建议在 1–3 章窗口内安排宏微传导或镜像共振回响。"
+            )
+
+    dormant = dormant_old_accounts(book_dir, d, lo)
+    if dormant:
+        findings.append(
+            "- **[翻旧账唤醒] 可接扣的沉睡故人与旧物**：" + "；".join(dormant) + "（本轮破局或惹祸优先拿旧账接扣，少编一次性工具人）。"
+        )
+
     out += findings or ["- 战前体检全部绿灯：三线交织、十章一响、节奏呼吸与处境枷锁均已就绪，可呈出品人一键开战！"]
     return out, target
 

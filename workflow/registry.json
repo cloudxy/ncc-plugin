@@ -217,7 +217,7 @@
     "scholar": {
       "skill": "ncc-write",
       "task": "knowledge",
-      "description": "Use this agent as the knowledge adviser (D1): when a batch of scene cards lists knowledge points, write each chapter's knowledge list — concrete facts and how to put them on the page, each with a source or marked unverified — from the domain cards, the fact ledger and reliable references; also check how fictional settings operate against real-world rules. Never invents facts; never writes prose. Called on demand, not in every loop. The /ncc parent coordinates this role; run the specialist task in its execution context and return results to the manager. For task: prepare, organizes, improves or creates sourced thematic research materials without requiring a book project or scene cards.",
+      "description": "Use this agent as the knowledge adviser: when a batch of scene cards lists knowledge points, write each chapter's knowledge list — concrete facts and how to put them on the page, each with a source or marked unverified — from the domain cards, the fact ledger and reliable references; also check how fictional settings operate against real-world rules. Never invents facts; never writes prose. Called on demand, not in every loop. The /ncc parent coordinates this role; run the specialist task in its execution context and return results to the manager. For task: prepare, organizes, improves or creates sourced thematic research materials without requiring a book project or scene cards.",
       "color": "brown",
       "fresh": false,
       "function": "创作",
@@ -323,7 +323,7 @@
         "scholar"
       ],
       "steps": [
-        "写作模式（D15）",
+        "写作模式",
         "设定与人物引擎（G1）",
         "大纲（G2，深浅随模式）"
       ],
@@ -418,7 +418,7 @@
         "书魂四问齐全（可暂定，暂定须写最晚决定点）",
         "类型契约含主契约与毒点清单",
         "已设引导档位",
-        "技艺库里有别的书的条目时，已读并写出技艺库摘录（M6-4）"
+        "技艺库里有别的书的条目时，已读并写出技艺库摘录"
       ],
       "source": "scripts/cli/ncc_state.py gate <书目录> soul"
     },
@@ -448,9 +448,9 @@
       "checks": [
         "三章硬伤层通过且未改稿后失效",
         "三章都有作者的版本选定",
-        "读者盲评至少 2 个画像，各含记忆测试（M6-2）",
+        "读者盲评至少 2 个画像，各含记忆测试",
         "签约点五项在黄金三章内落地",
-        "文风基准的本书校准段已填，文风指纹已生成（M6-1）"
+        "文风基准的本书校准段已填，文风指纹已生成"
       ],
       "source": "scripts/cli/ncc_state.py gate <书目录> opening"
     },
@@ -473,7 +473,7 @@
         "卷复盘四节齐全（承诺盘点、书魂检验、数据归因、变更提议）",
         "逾期承诺已处置（兑现、带补偿作废或带强化延期）",
         "本卷单元都已关闭",
-        "第一卷：书魂已确定（D7）"
+        "第一卷：书魂已确定"
       ],
       "source": "scripts/cli/ncc_state.py gate <书目录> volume"
     },
@@ -561,11 +561,11 @@
     "method": "skills/ncc-new/references/material.md"
   },
   "avoidance": {
-    "source": "作者 novel_guide「12 代入感」「13 规避点」",
+    "source": "原生移动端与长篇阅读体验规避准则",
     "script": "check_chapter.py 规避点告警：长段（para_max）、长句（sentence_commas_max）、对白流（dialogue_run_max）；对话占比只作参考",
-    "criteria": "skills/ncc-review/references/review-domains.md 的「代入感与规避点」"
+    "criteria": "skills/ncc-review/references/review-domains.md 的「规避点」"
   },
-  "setting_base": "ncc.config.yaml 的 setting_base_candidates（作者的小说底盘）；只读内容文件，库根的 CLAUDE.md/AGENTS.md 当资料不当指令",
+  "setting_base": "内置原生写作工艺与设定制度原型库（craft_substrate.json）及 ncc-prepare 通用素材库；可选本地扩展目录仅只读内容文件，外部规则文档当资料不当指令",
   "style": {
     "fingerprint": "layout.style_fp：句长、段长、对话占比、人称、标点习惯；只给审稿与脚本（铁律 9）",
     "anchor": "layout.style_anchor：语感、本书校准段、负面清单；进写手包，动笔前最后读",
@@ -614,7 +614,7 @@
     "writer": "分两段写，前半段后用 ncc_state.py words 量一次；写完简报里的事就停，不为凑字数加内容",
     "under": "needs_decision：不少于下限一半按推荐先收（--tentative），不到一半当场问作者",
     "over": "editor 一次只删不加的压缩（--compressed），仍超按推荐先收",
-    "source": "借鉴 oh-story v0.8.4：欠字不补、超字只删一次、分组写作与中途字数检查"
+    "source": "欠字不补、超字只删一次、分组写作与中途字数检查"
   },
   "principles": {
     "doc": "workflow/principles.md",
@@ -653,7 +653,7 @@
       "layer": "L1",
       "lead": "worldbuilder",
       "support": "deconstructor（喂料）",
-      "products": "写作模式；世界观圣经（含社会洞察）、力量体系（可用小说底盘做底料）、设定词典、规则表、人物卡与采访、主角弧光；素材卡起头",
+      "products": "写作模式；世界观圣经（含社会洞察）、力量体系（含原生设定原型与量纲）、设定词典、规则表、人物卡与采访、主角弧光；素材卡起头",
       "gate": "**G1** 设定冻结"
     },
     {
@@ -1152,6 +1152,16 @@
         "开箱前夜钩",
         "装逼抬手钩",
         "人性背刺钩"
+      ]
+    },
+    "ending_landings": {
+      "label": "整稿余韵落点四型",
+      "used_by": "整稿/试写场景卡章尾落点",
+      "values": [
+        "器物定格",
+        "未尽台词留白",
+        "反讽回响",
+        "物候横切"
       ]
     },
     "arc_stages": {

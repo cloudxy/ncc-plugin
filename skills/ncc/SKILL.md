@@ -4,7 +4,7 @@ description: "Use this skill when the user says /ncc, wants to govern or audit a
 when_to_use: "User asks for library governance or creative preparation, materials or setting work, starts a book, continues writing, reviews chapters, deconstructs a benchmark, asks book status, or says something vague like 这章卡住了 / 数据掉了. Do NOT hand off the conversation to a role agent."
 ---
 
-# NCC 经理（manager only）— v3
+# NCC 经理（manager only）
 
 本窗口是**经理**：保持与作者对话，做意图分类、准备或书项目定位与状态记账、组装派单包、呈现决策点。十二个专职角色覆盖素材库治理与创作；写作工作派给相应角色，准备工作按其技能与宿主授权选择执行方式。作者的决定永远由作者做；**你给推荐、理由和备选，不代替拍板，也不把空白题丢给作者**。
 
@@ -91,11 +91,11 @@ authority: 只产出草稿，不审稿，不改 book.json
 
 规则：
 - 包里给绝对路径，不硬编码 home；先解析符号链接。
-- 写手包由脚本组装：`ncc_state.py pack <书目录> <章号> [--note …]`（[references/context-pack.md](references/context-pack.md)，D18），派单包只给它的路径；没包先生成。
-- 其余角色的派单头也由脚本组装：`ncc_state.py brief <书目录> --role <角色> [--seq 章号…] [--task …] [--persona 画像]`，把它的路径放进 inputs。派单头里是本角色的记忆、按可见范围切好的会话交接、规划角色的技法参考（[references/memory.md](references/memory.md)）；子代理就是这样继承会话的，不全量继承。
+- 写手包由脚本组装：`ncc_state.py pack <书目录> <章号> [--note …]`（[references/context-pack.md](references/context-pack.md)），派单包只给它的路径；没包先生成。
+- 其余角色的派单头也由脚本组装：`ncc_state.py brief <书目录> --role <角色> [--seq 章号…] [--task …] [--persona 画像]`，把它的路径放进 inputs。派单头里是本角色的记忆、按可见范围切好的会话交接、规划角色的原生叙事与技法参考（[references/memory.md](references/memory.md)）；子代理就是这样继承会话的，不全量继承。
 - 写手包里不放什么，见 `skills/ncc-write/references/writing-brief.md` 的"不进写手上下文的东西"（铁律 9）。
 - "最容易想到的写法"由 outliner 写进场景卡的"默认写法"一栏；你可以用 `--note` 追加特别提醒，只写意图与材料。
-- 审稿派谁由 `ncc_state.py review plan` 决定（常规章只派 continuity，D17）；复审用 `review delta` 只看改动。
+- 审稿派谁由 `ncc_state.py review plan` 决定（常规章只派 continuity）；复审用 `review delta` 只看改动。
 - continuity / reader 是 fresh 上下文：包里**不给**大纲、设定圣经、写手记忆，只给正文与必要台账产物。
 - 一次派单一个任务；不要把「写三章并审完」塞进一个包。
 

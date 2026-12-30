@@ -95,7 +95,7 @@ class CliArchitectureTest(unittest.TestCase):
             elif row['path'] == ['chapter', 'add']:
                 row['actions'] = [action for action in row['actions'] if action.get('dest') != 'origin']
             elif row['path'] == ['soul']:
-                row['actions'] = [action for action in row['actions'] if action.get('dest') != 'arc_stage']
+                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'arc_stage', 'register', 'paradox', 'irony_arc'}]
             elif row['path'] == ['unit', 'open']:
                 row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'countdown', 'milestone', 'arc_ch'}]
             elif row['path'] == ['promise']:
@@ -103,9 +103,13 @@ class CliArchitectureTest(unittest.TestCase):
                     if 'subparsers' in action:
                         action['subparsers'] = [name for name in action['subparsers'] if name != 'verify']
             elif row['path'] == ['promise', 'add']:
-                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth', 'planned'}]
+                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth', 'planned', 'conjugate_with'}]
             elif row['path'] == ['promise', 'touch']:
-                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth', 'plant_ch'}]
+                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'line', 'cover', 'truth', 'plant_ch', 'stage', 'motif_state'}]
+            elif row['path'] == ['know', 'add']:
+                row['actions'] = [action for action in row['actions'] if action.get('dest') != 'subjective']
+            elif row['path'] == ['pack']:
+                row['actions'] = [action for action in row['actions'] if action.get('dest') not in {'no_craft', 'with_exemplar'}]
             elif row['path'] == ['promise', 'resolve']:
                 row['actions'] = [action for action in row['actions'] if action.get('dest') != 'plant_ch']
             elif row['path'] == ['promise', 'list']:

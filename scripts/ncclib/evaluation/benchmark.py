@@ -472,6 +472,8 @@ def anchor_findings(ans: dict, text: str) -> dict:
         cfg = cc.load_config(book)
         warns, _ = cc.knowledge_warnings(book, text)
         warns += cc.avoidance_warnings(text, cfg)
+        deep_w, _ = cc.deep_syntax_findings(text, era=ans["era"])
+        warns += deep_w
         ai_p, ai_w, detail = cc.ai_findings(book, text, cc.han_count(text), cfg)
     # 用稳定类别和命中数比较，阈值数字变化不能伪装成新增/消失的问题。
     alerts, required = Counter(), Counter()

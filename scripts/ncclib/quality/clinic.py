@@ -292,8 +292,19 @@ def _cmd_mediocrity_check(a):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
 
-    # 标尺 3 保护：有不可逆状态变化、关键章或弧光显影章，绝不误判为平庸水章
-    quiet_protected = bool(events or is_arc_or_key or any(act in ("建立", "兑现") for _, act in touches))
+    # 标尺 3 保护：有不可逆状态变化、关键章、弧光显影章，或场景卡显式标注「闲笔蓄势/G2/省笔/春秋笔法/物候起兴/肉身时间锚」，绝不误判为平庸水章
+    card_p = scene_path(book_dir, seq)
+    card_txt = card_p.read_text(encoding="utf-8") if card_p.is_file() else ""
+    explicit_quiet_gear = bool(re.search(r"叙事档位[^\n：:]*[：:][^\n]*(?:闲笔蓄势|G2)", card_txt))
+    literary_restraint_exempt = bool(re.search(r"(?:省笔|计白当黑|春秋笔法|物候起兴|肉身时间锚)", card_txt))
+    quiet_protected = bool(
+        events
+        or is_arc_or_key
+        or any(act in ("建立", "兑现") for _, act in touches)
+        or (explicit_quiet_gear and (touches or "关系" in card_txt or "母题" in card_txt))
+        or literary_restraint_exempt
+    )
+    cadence = CraftEngine().analyze_batch_cadence(d.get("chapters") or [], delivery=rt["delivery"])
     reasons: list[str] = []
     if not quiet_protected:
         if not touches:
@@ -310,9 +321,11 @@ def _cmd_mediocrity_check(a):
         "seq": seq,
         "delivery": rt["delivery"],
         "han_words": han_words(raw),
+        "explicit_quiet_gear": explicit_quiet_gear,
         "quiet_gravity_protected": quiet_protected,
         "mediocre": mediocre,
         "reasons": reasons,
+        "cadence_warnings": cadence.get("warnings", []),
         "prescription": (
             "建议至少补足两项：1) 增加一件器物易手/损毁或不可逆代价；2) 切入有潜台词的筹码交锋；3) 打破均质句长并落钩"
             if mediocre

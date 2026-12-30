@@ -1,11 +1,15 @@
 """场景卡与故事审、知识点清单、写手包与派单头、字数检查点、审稿快照。"""
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path
-from ..foundation.core import (BRIEF_DIR, HANDOFF_CFG, OPEN_STATES, ROLES, TECH_CFG, TRACK_PLAYBOOK, WRITER_GUARD, as_int, book_root, chars, current_chapter, ENTRY, ERAS, FACTS, KNOW_DIR, L, MATERIAL_HINT, PACK_BUDGET, PACK_DIR, PROMISES, SCENE_BATCH, SCENE_DIR, SCENE_KEY_REQUIRED, SCENE_REQUIRED, SEEDS, SNAPSHOT_DIR, STYLE_ANCHOR, WRITER_SEEDS, chapter_file, die, ensure_m3_fields, find_ch, han_words, knowledge_path, ledger, length_band, load, next_seq, normalize_domain, now, open_unit, plain, read_json, save, scene_path, section, sha16, unit_for_chapter)
+from ncc_shared.craft import CraftEngine
+from ..foundation.core import (BRIEF_DIR, HANDOFF_CFG, OPEN_STATES, ROLES, TECH_CFG, TRACK_PLAYBOOK, WORK, WRITER_GUARD, as_int, book_root, chars, current_chapter, ENTRY, ERAS, FACTS, KNOW_DIR, L, MATERIAL_HINT, PACK_BUDGET, PACK_DIR, PROMISES, SCENE_BATCH, SCENE_DIR, SCENE_KEY_REQUIRED, SCENE_REQUIRED, SEEDS, SNAPSHOT_DIR, STYLE_ANCHOR, WRITER_SEEDS, chapter_file, die, ensure_m3_fields, find_ch, han_words, knowledge_path, ledger, length_band, load, next_seq, normalize_domain, now, open_unit, plain, read_json, save, scene_path, section, sha16, unit_for_chapter)
 from .ledgers import (
     dark_line_cooling,
+    dormant_old_accounts,
     dropped_ch,
     focus_core,
     is_dropped,
@@ -431,6 +435,28 @@ def npc_sketches(card: str) -> list:
     return out
 
 
+def _extract_story_pulse(card: str) -> str:
+    """提取场景卡顶部或场内的「讲戏脉络」（说书人口气一口气串讲）；无则返回空字符串。"""
+    parts = re.split(r"^##\s*场景", card, flags=re.M)
+    preamble = parts[0] if parts else ""
+    m_pre = re.search(r"(?:^[ \t]*[>*\-]?[ \t]*)?讲戏脉络[：:]\s*([^\n]+)", preamble, flags=re.M)
+    if m_pre:
+        val = m_pre.group(1).strip()
+        if val and not val.startswith("<") and val not in ("无", "——", "-"):
+            return val
+    m_sec = re.search(r"^##\s*讲戏脉络\s*\n(.*?)(?=^##\s|\Z)", preamble, flags=re.M | re.S)
+    if m_sec:
+        val = " ".join(ln.lstrip("> -").strip() for ln in m_sec.group(1).splitlines() if ln.strip())
+        if val and not val.startswith("<"):
+            return val
+    m_any = re.search(r"(?:^[ \t]*[>*\-]?[ \t]*)?讲戏脉络[：:]\s*([^\n]+)", card, flags=re.M)
+    if m_any:
+        val = m_any.group(1).strip()
+        if val and not val.startswith("<") and val not in ("无", "——", "-"):
+            return val
+    return ""
+
+
 def cmd_pack(a):
     book_dir = Path(a.book_dir)
     d = load(book_dir)
@@ -440,10 +466,13 @@ def cmd_pack(a):
         die(f"不能组装写手包：{why}")
     card = scene_path(book_dir, a.seq).read_text("utf-8")
     blocks = re.split(r"^##\s*场景", card, flags=re.M)[1:]
+    story_pulse = _extract_story_pulse(card)
     out = [f"# 第 {a.seq} 章 写手包", "", "> 由 ncc_state.py pack 组装。阅读顺序：写作简报 → 本书经验 → 作者刚说的 → 读者此刻 → 人物声音 → 可用材料 → 前情 → 前一章结尾 → 文风基准。", ""]
 
     prev = next((x for x in d.get("chapters", []) if x["seq"] == a.seq - 1), None)
     out += ["## 写作简报", ""]
+    if story_pulse:
+        out += [f"- **本章讲戏脉络（先顺着这口气入戏，勿照表格做填空题）**：{story_pulse}", ""]
     if prev and prev.get("hook") and prev["hook"].get("type"):
         hk = prev["hook"]
         hline = f"（定格：{hk['line']}）" if hk.get("line") else ""
@@ -486,6 +515,7 @@ def cmd_pack(a):
 
     out += ["## 人物声音", ""]
     names = []
+    char_profiles: dict[str, dict[str, str]] = {}
     u = unit_for_chapter(d, a.seq)
     is_arc_beat = bool(c.get("key") or (u and u.get("arc_ch") == a.seq))
     arc_stage = (d.get("soul") or {}).get("arc_stage") or ""
@@ -494,6 +524,18 @@ def cmd_pack(a):
             continue
         names.append(p.stem)
         t = p.read_text("utf-8")
+        char_profiles[p.stem] = {
+            "name": p.stem,
+            "desire": section(t, "欲望") or "",
+            "fear": section(t, "恐惧") or "",
+            "wound": section(t, "伤口") or "",
+            "lie": section(t, "信错的那句话") or "",
+            "contradiction": section(t, "内在矛盾") or "",
+            "defense": section(t, "防御机制") or section(t, "面具与阴影") or "",
+            "relations": section(t, "关系") or "",
+            "voice": section(t, "声音") or "",
+            "detail": section(t, "标志细节") or "",
+        }
         out.append(f"### {p.stem}")
         for sec in ("欲望", "恐惧", "声音", "标志细节", "关系"):
             v = section(t, sec)
@@ -571,6 +613,44 @@ def cmd_pack(a):
                 out.append(f"- {r[0]}：读者目前知道「{known or '（未登记）'}」（设定词典；完整真相不进写手包）")
     out.append("")
 
+    if not getattr(a, "no_craft", False):
+        pov_m = re.search(r"视角[：:]\s*([^\n　\s（(]+)", card)
+        pov_name = pov_m.group(1).strip() if pov_m else (names[0] if names else "")
+        pov_profile = char_profiles.get(pov_name) or (char_profiles.get(names[0]) if names else None)
+        motif_states: list[str] = []
+        for p in promise_items:
+            if p.get("type") == "母题" and p.get("status") in OPEN_STATES:
+                if p.get("motif_state") or p.get("id") in card or (p.get("content") and p["content"][:4] in card):
+                    st_no = p.get("current_stage") or 1
+                    st_txt = p.get("motif_state") or p.get("content") or ""
+                    if st_txt:
+                        motif_states.append(f"{p.get('content', '')}（第{st_no}阶：{st_txt}）")
+        style_p = book_dir / STYLE_ANCHOR
+        has_style_anchor = bool(style_p.is_file() and style_p.read_text("utf-8").strip())
+        route_delivery = (d.get("route") or {}).get("delivery") or "连载"
+        include_exemplar = bool(
+            getattr(a, "with_exemplar", False)
+            or c.get("key")
+            or route_delivery == "试写"
+            or (a.seq <= 3 and not has_style_anchor)
+        )
+        local_ex_path = book_dir / WORK / "文风切片" / "exemplars.json"
+        local_exemplars = read_json(local_ex_path, {"items": []}).get("items", []) if local_ex_path.is_file() else []
+        craft_lines = CraftEngine().assemble_writer_craft_block(
+            d,
+            card,
+            pov_profile=pov_profile,
+            char_profiles=char_profiles,
+            scene_chars=names,
+            motif_states=motif_states,
+            include_exemplar=include_exemplar,
+            local_exemplars=local_exemplars,
+            max_han=650,
+        )
+        safe_craft = [ln for ln in craft_lines if not writer_input_problems(d, ln)]
+        if safe_craft:
+            out += ["## 本场叙事与落笔工法", ""] + safe_craft + [""]
+
     out += ["## 前情", ""] + focus_core(book_dir, d, a.seq) + [""]
     if prev and (book_dir / prev.get("file", "")).is_file():
         tail = plain((book_dir / prev["file"]).read_text("utf-8")).strip()[-800:]
@@ -586,8 +666,8 @@ def cmd_pack(a):
     size = len(re.findall(r"[\u4e00-\u9fff]", text))
     trimmed_note = ""
     if size > PACK_BUDGET:
-        # 12k 硬预算优先级实裁：保护写作简报、读者此刻、本章知识点、文风基准；依次裁剪低优先级外围块
-        protected_heads = ("## 写作简报", "## 读者此刻", "## 本章知识点", "## 文风基准")
+        # 12k 硬预算优先级实裁：保护写作简报、读者此刻、本章知识点、本场叙事与落笔工法、文风基准；依次裁剪低优先级外围块
+        protected_heads = ("## 写作简报", "## 读者此刻", "## 本章知识点", "## 本场叙事与落笔工法", "## 文风基准")
         sections_split = re.split(r"(?=^## )", text, flags=re.M)
         trim_order = ("## 前一章结尾", "## 前情", "## 可用材料", "## 人物声音")
         orig_size = size
@@ -645,7 +725,28 @@ def cmd_brief(a):
         out += [f"> 不带会话交接：{HANDOFF_CFG['why_none']}", ""]
     if role in TECH_CFG["per_role"]:
         tl = brief_lines(book_dir, d, role, seqs)
-        out += ["## 技法参考（借写法，不借事件链；推荐理由仍先从作者种子长出来）", ""] + (tl or ["- （技法库里没有合适的卡）"]) + [""]
+        out += ["## 技法参考（借写法，不借事件链；推荐理由仍先从作者种子长出来）", ""] + (tl or ["- （拆书技法库暂无对应卡，见下方原生叙事与工法参考）"]) + [""]
+    if role != "reader":
+        ref_seq = seqs[0] if seqs else next_seq(d)
+        recent_scenes = []
+        for s_seq in range(max(1, ref_seq - 15), ref_seq):
+            sp = scene_path(book_dir, s_seq)
+            if sp.is_file():
+                recent_scenes.append((s_seq, sp.read_text("utf-8")))
+        cur_scene_txt = ""
+        for s_seq in seqs[:2]:
+            sp = scene_path(book_dir, s_seq)
+            if sp.is_file():
+                cur_scene_txt += "\n" + sp.read_text("utf-8")
+        native_craft = CraftEngine().assemble_brief_craft_lines(
+            role,
+            d,
+            recent_chapters=d.get("chapters") or [],
+            recent_scenes=recent_scenes,
+            current_scene_text=cur_scene_txt,
+        )
+        if native_craft:
+            out += ["## 原生叙事与工法参考（按本书路由与当前场次自动匹配）", ""] + native_craft + [""]
     if role in ("outliner", "story-editor"):
         ref_seq = seqs[0] if seqs else next_seq(d)
         cool = dark_line_cooling(ledger(book_dir, PROMISES)["items"], ref_seq)
@@ -653,6 +754,10 @@ def cmd_brief(a):
             out += ["## 暗线冷却预警（建议本批用一石二鸟明线遮眼法顺手擦碰）", ""]
             out += [f"- {p['id']} [{line}] 沉底 {gap} 章：{p['content']}"
                     + (f"（明面伪装：{p['surface_cover']}）" if p.get("surface_cover") else "") for p, line, gap in cool[:4]] + [""]
+        dormant = dormant_old_accounts(book_dir, d, ref_seq)
+        if dormant:
+            out += ["## 翻旧账与草蛇灰线唤醒（本批破局或惹祸优先拿旧人旧物接扣子，少编一次性工具人）", ""]
+            out += [f"- {item}" for item in dormant] + [""]
         if (book_dir / TRACK_PLAYBOOK).is_file():
             out += ["## 本书赛道白金母本", "", f"- 已生成专属赛道母本：`{TRACK_PLAYBOOK}`，排卡与故事审须对齐其核心爽感杠杆、配速与红线。", ""]
     if a.note:

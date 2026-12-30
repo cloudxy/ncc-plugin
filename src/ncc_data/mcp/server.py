@@ -13,6 +13,7 @@ from ncc_shared.configuration import configuration
 from ncc_shared.craft import CraftEngine
 from ncc_shared.database import DatabaseNotConfigured
 from ncc_shared.errors import DomainError
+from ncc_shared.quality.mechanical import analyze_chinese_prosody
 
 
 def create_server(config=None, profile=None, access=None):
@@ -189,5 +190,44 @@ def create_server(config=None, profile=None, access=None):
             role=role,
             top_k=max(1, min(int(top_k), 12)),
         )
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_narrative_matrix(
+        category: str = "all",
+        query_text: str = "",
+        role: str = "outliner",
+    ) -> dict[str, Any]:
+        """只读检索三维叙事路由、热奈特时间三维、希区柯克信息差、古典评点四刀、微观四律、话轮与转场（按角色铁律九脱敏，免数据库可用）。"""
+        return CraftEngine().query_narrative_matrix(
+            category=category,
+            query_text=query_text,
+            role=role,
+        )
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def query_prose_exemplars(
+        scene_hint: str = "",
+        register: str = "",
+        era: str = "",
+        genre: str = "",
+        role: str = "writer",
+        top_k: int = 2,
+    ) -> dict[str, Any]:
+        """只读检索 42 组原创零专名双轨正反手术示范切片（含 6 组故事讲法示范，按角色铁律九脱敏，免数据库可用）。"""
+        items = CraftEngine().query_prose_exemplars(
+            scene_hint=scene_hint,
+            register=register,
+            era=era,
+            genre=genre,
+            role=role,
+            top_k=max(1, min(int(top_k), 6)),
+        )
+        return {"source": "ncc_native_craft", "role": role, "results": items}
+
+    @server.tool(annotations=annotations, structured_output=True)
+    async def analyze_prose_prosody(text: str) -> dict[str, Any]:
+        """只读分析中文段落的汉语声律气口、单音节骨相动词密度、四字套词淤积与留白（免数据库可用）。"""
+        res = analyze_chinese_prosody(text)
+        return {"source": "ncc_native_craft", **res}
 
     return server

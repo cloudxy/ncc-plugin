@@ -34,9 +34,8 @@
                用身体小动作标注情绪（指尖、指节、喉结、呼吸、心跳……）超过 2 处
 
 只数汉字、剔除 Markdown 标记与修订注记（rev N:）。
-AI 味词表与句式整理自 oh-story-claudecode 的 story-deslop（MIT License，Copyright (c) 2025-2026 oh-story-claudecode），
-只借清单，判定逻辑为本插件自写；退化检查、欠字不补与身体小动作的处理借鉴其 check-degeneration 与
-craft-stock-reaction 实验（v0.8.4，MIT），代码为本插件自写。规避点的三条整理自作者自有的 novel_guide「13 规避点」。
+方法致谢见仓库根目录 ACKNOWLEDGMENTS.md；本模块含 AI 味分级、深层句法四刀、微观工法软检测、
+底蕴提醒、移动端规避点与退化元信息核查。
 """
 import json
 import re

@@ -94,7 +94,7 @@ async def test_only_readonly_tools_are_registered_and_use_shared_read_adapter():
     access = SimpleNamespace(read=AsyncMock(return_value={"id": "entity"}), close=AsyncMock())
     server = create_server(access=access)
     tools = await server.list_tools()
-    assert len(tools) == 14 and all(tool.annotations.readOnlyHint for tool in tools)
+    assert len(tools) == 17 and all(tool.annotations.readOnlyHint for tool in tools)
     assert not any(
         word in tool.name for tool in tools for word in ("update", "apply", "create", "delete", "execute_sql")
     )
@@ -107,6 +107,19 @@ async def test_only_readonly_tools_are_registered_and_use_shared_read_adapter():
     access.read.assert_awaited_with("foreshadowing_debt", scope_id="scope", query={"current_chapter": 12})
     await server.call_tool("query_information_asymmetry", {"scope_id": "scope", "cutoff_chapter": 12})
     access.read.assert_awaited_with("information_asymmetry", scope_id="scope", query={"cutoff_chapter": 12})
+
+    _, matrix_res = await server.call_tool("query_narrative_matrix", {"category": "classical", "role": "writer"})
+    assert "classical_knives" in matrix_res["sections"]
+    assert all("reviewer_only" not in item for item in matrix_res["sections"]["classical_knives"])
+    _, ex_writer = await server.call_tool("query_prose_exemplars", {"scene_hint": "账目 审讯", "role": "writer", "top_k": 2})
+    assert ex_writer["results"] and all("reviewer_only" not in item for item in ex_writer["results"])
+    _, ex_reader = await server.call_tool("query_prose_exemplars", {"scene_hint": "账目 审讯", "role": "reader"})
+    assert ex_reader["results"] == []
+    _, conj_res = await server.call_tool("query_narrative_matrix", {"category": "conjugate", "role": "writer"})
+    assert "conjugate_topologies" in conj_res["sections"]
+    assert all("reviewer_only" not in item for item in conj_res["sections"]["conjugate_topologies"])
+    _, pros_res = await server.call_tool("analyze_prose_prosody", {"text": "他拍出两块大洋，又从破絮里抠出三枚铜板，搁在柜台上。"})
+    assert pros_res["source"] == "ncc_native_craft" and pros_res["crisp_mono_verb_count"] >= 3
 
 
 def test_toml_multiline_string_cannot_masquerade_as_server_table(tmp_path):
@@ -142,7 +155,7 @@ async def test_real_stdio_initialize_discover_and_unconfigured_status(tmp_path):
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
-        assert len(tools.tools) == 14
+        assert len(tools.tools) == 17
         response = await session.call_tool("postgresql_status", {})
         assert response.structuredContent["configured"] is False
         assert response.structuredContent["connected"] is False
@@ -153,6 +166,12 @@ async def test_real_stdio_initialize_discover_and_unconfigured_status(tmp_path):
         assert not craft_res.isError
         assert craft_res.structuredContent["source"] == "ncc_native_craft"
         assert "serial_nine_hard_gates" not in craft_res.structuredContent
+        ex_res = await session.call_tool(
+            "query_prose_exemplars", {"scene_hint": "账目 审讯", "role": "writer", "top_k": 1}
+        )
+        assert not ex_res.isError
+        assert ex_res.structuredContent["results"]
+        assert "reviewer_only" not in ex_res.structuredContent["results"][0]
         arch_res = await session.call_tool(
             "query_narrative_archetype", {"bundle": "鸿门宴", "role": "writer"}
         )

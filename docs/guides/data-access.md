@@ -20,7 +20,7 @@
 .venv/bin/ncc-data mcp
 ```
 
-MCP提供9个只读工具：连接状态、范围列表、范围详情、定义列表、实体检索、实体详情、时态事实、修订历史和指定修订。数据库事务强制只读，每次读取重验凭据及当前权限，保留秘密字段过滤；没有任意SQL或写工具。
+MCP提供17个只读工具：其中12个连接既定PostgreSQL库（连接状态、范围列表、范围详情、定义列表、实体检索、实体详情、时态事实、修订历史、指定修订、角色时态轨迹`query_character_timeline`、伏笔债务盘点`query_foreshadowing_debt`、三方信息差快照`query_information_asymmetry`），数据库事务强制只读，每次读取重验凭据及当前权限，保留秘密字段过滤，没有任意SQL或写工具；另5个免数据库即可只读调用内置原生工艺与文学底座（写作工艺检索`query_writing_craft`、制度权谋与感官原型`query_narrative_archetype`、叙事与文学矩阵`query_narrative_matrix`、42组双轨手术示范切片`query_prose_exemplars`、汉语声律气口分析`analyze_prose_prosody`），按角色严格执行铁律九脱敏。
 
 `postgresql_status`返回是否真正连接、数据库名、只读状态及schema是否就绪，不返回密码。工具能发现不等于已连库；连接字段未填写时明确返回configured=false和connected=false。修改宿主清单后需新会话加载；stdio不能混入普通输出。测试时可单独运行`ncc-data --test mcp`，仅选择同连接的`ncc-dev`。
 

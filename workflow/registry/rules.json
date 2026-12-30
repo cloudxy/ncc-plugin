@@ -35,9 +35,9 @@
     "tool": "ncc_state.py review plan|delta"
   },
   "avoidance": {
-    "source": "作者 novel_guide「12 代入感」「13 规避点」",
+    "source": "原生移动端与长篇阅读体验规避准则",
     "script": "check_chapter.py 规避点告警：长段（para_max）、长句（sentence_commas_max）、对白流（dialogue_run_max）；对话占比只作参考",
-    "criteria": "skills/ncc-review/references/review-domains.md 的「代入感与规避点」"
+    "criteria": "skills/ncc-review/references/review-domains.md 的「规避点」"
   },
   "reader_personas": {
     "personas": [
@@ -57,7 +57,7 @@
     "writer": "分两段写，前半段后用 ncc_state.py words 量一次；写完简报里的事就停，不为凑字数加内容",
     "under": "needs_decision：不少于下限一半按推荐先收（--tentative），不到一半当场问作者",
     "over": "editor 一次只删不加的压缩（--compressed），仍超按推荐先收",
-    "source": "借鉴 oh-story v0.8.4：欠字不补、超字只删一次、分组写作与中途字数检查"
+    "source": "欠字不补、超字只删一次、分组写作与中途字数检查"
   },
   "principles": {
     "doc": "workflow/principles.md",

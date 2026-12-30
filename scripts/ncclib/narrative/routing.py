@@ -96,20 +96,43 @@ def cmd_route(a):
 
         delivery = _resolve_delivery(entry, fmt, platform, a.delivery or "")
         band = parse_window(a.words_band) if a.words_band else list(catalog["formats"][fmt]["words_band"])
+        provisional = {
+            **d,
+            "route": {
+                "entry": entry,
+                "format": fmt,
+                "platform": platform,
+                "delivery": delivery,
+                "words_band": band,
+                "container": (getattr(a, "container", "") or "").strip(),
+                "grammar": (getattr(a, "grammar", "") or "").strip(),
+            },
+        }
+        inferred = engine.infer_narrative_route(provisional)
+        grammar_ids = [inferred["primary_grammar"]["id"]]
+        if inferred.get("secondary_grammar"):
+            grammar_ids.append(inferred["secondary_grammar"]["id"])
         d["route"] = {
             "entry": entry,
             "format": fmt,
             "platform": platform,
             "delivery": delivery,
             "words_band": band,
+            "container": inferred["container"]["id"],
+            "grammar": ",".join(grammar_ids),
+            "platform_envelope": inferred["platform_envelope"]["id"],
             "updated_at": now(),
         }
         save(book_dir, d)
         active, suppressed = _effective_gates(delivery)
         print(
             f"OK route set: entry={entry} format={fmt} platform={platform or '未限定'} "
-            f"delivery={delivery} words_band={band[0]}-{band[1]}"
+            f"delivery={delivery} words_band={band[0]}-{band[1]} "
+            f"container={inferred['container']['id']} grammar={','.join(grammar_ids)}"
         )
+        print("  三维叙事路由：" + f"{inferred['container']['name']} × {inferred['primary_grammar']['name']}"
+              + (f"＋{inferred['secondary_grammar']['name']}" if inferred.get("secondary_grammar") else "")
+              + f" × {inferred['platform_envelope']['name']}")
         print("  启用门禁：" + "、".join(active))
         print("  隔离豁免：" + "、".join(suppressed))
         return
@@ -117,6 +140,7 @@ def cmd_route(a):
     route = default_route_of(d)
     if act == "show":
         active, suppressed = _effective_gates(route["delivery"])
+        inferred = engine.infer_narrative_route(d)
         craft = engine.query_craft(
             f"{route['format']} {route.get('platform') or ''} 创作路径 节奏",
             role="outliner",
@@ -131,6 +155,7 @@ def cmd_route(a):
                 json.dumps(
                     {
                         "route": route,
+                        "narrative_route": inferred,
                         "active_gates": active,
                         "suppressed_gates": suppressed,
                         "craft_source": craft.get("source"),

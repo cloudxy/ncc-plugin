@@ -14,7 +14,7 @@ S0 立书 ─G0书魂闸─▶ S1 立骨(设定 ─G1─▶ 大纲 ─G2─) ─
 |---|---|---|---|---|---|
 | P 创作前准备（可独立、可重入） | 通用资产 / 世界或作品设定 | ncc-prepare | curator（素材库治理）、worldbuilder（设定与虚构素材）、scholar（事实资料），按宿主授权执行 | 资料与设定的整理、完善、创建成果；来源、关系、采用决定、缺项与范围检查；独立 prepare.json；本库规范、全库处置与批次、实际整理库和取用验证 | 范围内准备检查；不替代 G0–G5 |
 | S0 立书 | L0 | 经理（按 guidance 引导，先问作者种子） | scout（从种子出整本方向候选）、worldbuilder（有旧文时写文风基准） | 作者种子.md、技艺库摘录.md（写过书的作者）、briefing.md、文风指纹与文风基准（有旧文时）、book.json 的书魂与类型契约（author-intent.md 由脚本生成） | **G0** 书魂闸，作者签字 |
-| S1 立骨·设定 | L1 | worldbuilder | deconstructor（喂料） | 写作模式；世界观圣经（含社会洞察）、力量体系（可用小说底盘做底料）、设定词典、规则表、人物卡与采访、主角弧光；素材卡起头 | **G1** 设定冻结 |
+| S1 立骨·设定 | L1 | worldbuilder | deconstructor（喂料） | 写作模式；世界观圣经（含社会洞察）、力量体系（含原生设定原型与量纲）、设定词典、规则表、人物卡与采访、主角弧光；素材卡起头 | **G1** 设定冻结 |
 | S1 立骨·大纲 | L1 | outliner | worldbuilder（答疑） | 总纲、卷纲/、章纲/（深浅随模式）、名场面与母题、承诺台账 | **G2** 大纲冻结 |
 | S2 开篇 | L2 | writer | outliner、story-editor、editor、continuity、pulse、reader | 第 1–3 章（关键章：场景卡作者过目、多版比选）、审稿报告、至少 2 个画像的盲评与记忆测试、弃读热力、文风基准回填与文风指纹、签约点登记 | **G3** 开篇闸 |
 | S3 连载 | L2–L4 | writer | outliner（场景卡）、story-editor（故事审）、editor、continuity、pulse、reader（关键章） | 场景卡＋逐章正文＋三本账回写 | **G-chapter** 章定稿闸 |

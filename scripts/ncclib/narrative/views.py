@@ -1,5 +1,7 @@
 """视图只生成（七律二）：author-intent、续写状态卡、台账视图、生成区块、render 与 check、布局迁移。"""
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path
@@ -54,7 +56,14 @@ def intent_view(book_dir: Path, d: dict) -> str:
              f"## 书魂（{st}{when}）", "",
              f"- 主题之问：{v(soul.get('question'))}", f"- 主角的答案：{v(soul.get('answer'))}",
              f"- 世界的不公：{v(soul.get('injustice'))}", f"- 终局的回答：{v(soul.get('ending'))}",
-             f"- 主角弧光：{v(soul.get('arc'))}" + (f"（当前刻度：{soul['arc_stage']}）" if soul.get("arc_stage") else ""), "",
+             f"- 主角弧光：{v(soul.get('arc'))}" + (f"（当前刻度：{soul['arc_stage']}）" if soul.get("arc_stage") else "")]
+    if soul.get("register"):
+        lines.append(f"- 审美基调：{soul['register']}")
+    if soul.get("paradox"):
+        lines.append(f"- 伦理悖论（善善相撞）：{soul['paradox']}")
+    if soul.get("irony_arc"):
+        lines.append(f"- 命运反讽方向：{soul['irony_arc']}")
+    lines += ["",
              "## 类型契约", "", f"- 主契约：{v(ct.get('main'))}", f"- 附加契约：{'、'.join(ct.get('extras', [])) or '（无）'}",
              f"- 毒点：{'、'.join(ct.get('poison', [])) or '（未填）'}", f"- 目标读者：{v(ct.get('audience'))}", "",
              "### 签约点（黄金三章内必须落地）", "", "| 签约点 | 落在 |", "|---|---|"]
